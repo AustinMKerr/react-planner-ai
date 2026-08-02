@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: react-planner-ai
+    runtime: node
+    plan: starter
+    region: oregon
+    branch: master
+    autoDeploy: true
+    healthCheckPath: /healthz
+    # webpack 4 hashes with OpenSSL md4, which Node >= 17 removed. The legacy
+    # provider is scoped to the build only — the server itself runs clean.
+    buildCommand: >-
+      yarn install --frozen-lockfile &&
+      NODE_OPTIONS=--openssl-legacy-provider yarn build-demo
+    startCommand: node server/index.js
+    envVars:
+      - key: NODE_VERSION
+        value: "20.19.0"
+      # Set this in the Render dashboard during Blueprint creation.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.6-flash
+      - key: AI_RATE_LIMIT_PER_MIN
+        value: "20"
+      - key: AI_TIMEOUT_MS
+        value: "45000"
+      # PORT is injected by Render — do not declare it.
