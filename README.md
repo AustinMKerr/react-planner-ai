@@ -1,6 +1,23 @@
-# react-planner
+# react-planner-ai
 
 *react-planner* is a [React][react] component which can be used to draw model buildings. Drag & drop from a catalog of customizable and ready-to-use objects, you can start from 2D wireframes and land on 3D models. As a developer you can provide your users with new objects by adding them to the catalog.
+
+**This fork adds two things:**
+
+- **A Gemini assistant** that edits the plan from plain language — *"move this bedroom to the
+  other corner"*, *"add a desk against the north wall"*. It emits small **edit operations**
+  that are validated and merged into the existing plan; it is never trusted to regenerate the
+  scene JSON. One prompt is one undo step. See [docs/AI_ASSISTANT.md](docs/AI_ASSISTANT.md).
+- **A one-service Render deployment** — Express serves the built SPA and hosts the AI
+  endpoint, so the API key stays server-side. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+```bash
+cp .env.example .env    # add GEMINI_API_KEY
+npm install
+npm run start-server    # API + static on :3000
+npm start               # dev server on :9000, proxies /api
+npm run test-ai         # 36 headless tests for the edit engine
+```
 
 [![npm][npm_label]][npm_link]
 ![javascript][js]

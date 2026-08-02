@@ -11,7 +11,8 @@ import {
   ToolbarComponents,
   Content,
   SidebarComponents,
-  FooterBarComponents
+  FooterBarComponents,
+  AIComponents
 } from './components/export';
 import {VERSION} from './version';
 import './styles/export';
@@ -19,10 +20,13 @@ import './styles/export';
 const {Toolbar} = ToolbarComponents;
 const {Sidebar} = SidebarComponents;
 const {FooterBar} = FooterBarComponents;
+const {AIPanel} = AIComponents;
 
 const toolbarW = 50;
 const sidebarW = 300;
 const footerBarH= 20;
+const aiPanelMinW = 260;
+const aiPanelMaxW = 620;
 
 const wrapperStyle = {
   display: 'flex',
@@ -30,6 +34,28 @@ const wrapperStyle = {
 };
 
 class ReactPlanner extends Component {
+
+  constructor(props, context) {
+    super(props, context);
+    // Drawer visibility and width are pure UI, so they stay out of the planner
+    // state — nothing here belongs in the scene, the undo stack, or autosave.
+    this.state = {
+      aiPanelOpen: props.aiPanelOpen,
+      aiPanelWidth: props.aiPanelWidth
+    };
+    this.toggleAIPanel = this.toggleAIPanel.bind(this);
+    this.resizeAIPanel = this.resizeAIPanel.bind(this);
+  }
+
+  toggleAIPanel() {
+    this.setState(prev => ({ aiPanelOpen: !prev.aiPanelOpen }));
+  }
+
+  resizeAIPanel(width) {
+    this.setState({
+      aiPanelWidth: Math.max(aiPanelMinW, Math.min(aiPanelMaxW, width))
+    });
+  }
 
   getChildContext() {
     return {
@@ -56,9 +82,13 @@ class ReactPlanner extends Component {
   }
 
   render() {
-    let {width, height, state, stateExtractor, ...props} = this.props;
+    let {width, height, state, stateExtractor, aiEnabled, ...props} = this.props;
+    let {aiPanelOpen, aiPanelWidth} = this.state;
 
-    let contentW = width - toolbarW - sidebarW;
+    let showAI = aiEnabled && aiPanelOpen;
+    let aiW = showAI ? aiPanelWidth : 0;
+
+    let contentW = width - toolbarW - sidebarW - aiW;
     let toolbarH = height - footerBarH;
     let contentH = height - footerBarH;
     let sidebarH = height - footerBarH;
@@ -67,8 +97,26 @@ class ReactPlanner extends Component {
 
     return (
       <div style={{...wrapperStyle, height}}>
-        <Toolbar width={toolbarW} height={toolbarH} state={extractedState} {...props} />
+        <Toolbar
+          width={toolbarW}
+          height={toolbarH}
+          state={extractedState}
+          aiEnabled={aiEnabled}
+          aiPanelOpen={aiPanelOpen}
+          toggleAIPanel={this.toggleAIPanel}
+          {...props}
+        />
         <Content width={contentW} height={contentH} state={extractedState} {...props} onWheel={event => event.preventDefault()} />
+        {showAI ?
+          <AIPanel
+            width={aiW}
+            height={sidebarH}
+            state={extractedState}
+            onClose={this.toggleAIPanel}
+            onResize={this.resizeAIPanel}
+            aiActions={props.aiActions}
+            projectActions={props.projectActions}
+          /> : null}
         <Sidebar width={sidebarW} height={sidebarH} state={extractedState} {...props} />
         <FooterBar width={width} height={footerBarH} state={extractedState} {...props} />
       </div>
@@ -90,7 +138,10 @@ ReactPlanner.propTypes = {
   sidebarComponents: PropTypes.array,
   footerbarComponents: PropTypes.array,
   customContents: PropTypes.object,
-  softwareSignature: PropTypes.string
+  softwareSignature: PropTypes.string,
+  aiEnabled: PropTypes.bool,
+  aiPanelOpen: PropTypes.bool,
+  aiPanelWidth: PropTypes.number
 };
 
 ReactPlanner.contextTypes = {
@@ -113,6 +164,11 @@ ReactPlanner.defaultProps = {
   sidebarComponents: [],
   footerbarComponents: [],
   customContents: {},
+  // The assistant needs a server, so a consumer of the library without one can
+  // turn it off entirely rather than shipping a button that always errors.
+  aiEnabled: true,
+  aiPanelOpen: false,
+  aiPanelWidth: 360,
 };
 
 //redux connect

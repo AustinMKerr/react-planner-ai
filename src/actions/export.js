@@ -8,6 +8,7 @@ import * as verticesActions from './vertices-actions';
 import * as itemsActions from './items-actions';
 import * as areaActions from './area-actions';
 import * as groupsActions from './groups-actions';
+import * as aiActions from './ai-actions';
 
 export {
   projectActions,
@@ -19,7 +20,8 @@ export {
   verticesActions,
   itemsActions,
   areaActions,
-  groupsActions
+  groupsActions,
+  aiActions
 };
 
 export default {
@@ -32,5 +34,6 @@ export default {
   verticesActions,
   itemsActions,
   areaActions,
-  groupsActions
+  groupsActions,
+  aiActions
 };

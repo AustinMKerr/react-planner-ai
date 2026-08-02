@@ -1,0 +1,98 @@
+# AI assistant
+
+Natural-language editing of a floorplan: *"move this bedroom to the other corner"*,
+*"add a desk against the north wall"*, *"put a window in the north wall"*.
+
+## The core guarantee: the model never regenerates the plan
+
+The model is **never** trusted to produce a scene, a layer, or a list of vertices. It
+produces a short list of *edit operations*; code validates them and merges them into the
+plan you already have. This is enforced in three independent places, each covered by a test
+in `scripts/ai-op-tests.js`:
+
+1. **The output format cannot express a plan.** The structured-output schema
+   (`shared/ops-schema.js`) has exactly two fields — `message` and `ops`. There is no
+   `scene`, `layers`, `vertices` or `state` key, and the model is schema-constrained, so it
+   cannot add one.
+2. **No operation can carry a vertex list.** The only array on an operation is `targets`, a
+   list of ids that must already exist. Even `create_room` takes a four-number `rect`,
+   deliberately not a polygon. A batch is capped at 25 operations.
+3. **The apply path never replaces state.** `src/ai/apply-ops.js` mutates the live Immutable
+   state through the planner's own class-layer statics; it never touches
+   `Project.loadProject`. A test asserts that untouched elements remain *reference-identical*
+   after an edit, which is proof nothing was rebuilt.
+
+Anything the model emits that fails validation is rejected before it can reach the plan, and
+`Catalog.factoryElement` — which throws on unknown types — is never reached with one.
+
+## How a request flows
+
+```
+scene ─► digest.js ─► POST /api/ai/edit ─► Gemini (responseSchema) ─► ops[]
+      ─► validate ─► resolve anchors ─► apply-ops.js ─► one history push ─► new scene
+```
+
+- **`src/ai/digest.js`** builds a compact summary of the plan (~4 KB, versus ~150 KB for the
+  raw scene): rooms with polygons and names, walls with endpoints and thickness, openings,
+  furniture with sizes, the current selection, the visible viewport, and the catalog
+  vocabulary. Everything is derived, so it can never go stale.
+- **`server/gemini.js`** sends it with a system instruction and the response schema.
+- **`src/ai/apply-ops.js`** validates each operation against the digest *as it stands when
+  that operation runs* — so a batch can compose, e.g. create a room and then furnish it by
+  name — and applies it via `Line`, `Item`, `Hole`, `Area`, `Vertex` and `Layer`.
+
+## The model decides intent; code decides geometry
+
+Language models are good at "which of these nine named places did the user mean" and bad at
+`400 − 180/2 − 20/2`. So *"the other corner"* becomes
+`anchor: {ref: "scene", place: "se"}`, and `src/ai/resolve.js` turns that into an exact
+delta using the real room and item dimensions. The model can still emit absolute `at` or a
+relative `by` when the user gives explicit numbers.
+
+## Coordinates
+
+`+x` is east. **`+y` is north** — the 2D viewer wraps the drawing in
+`translate(0, scene.height) scale(1,-1)`, so a room's north wall is the one with the largest
+y. `rotation` is degrees, positive counter-clockwise, `0` being an element's as-drawn
+orientation, which by convention faces north (`+y`).
+
+## Room identity
+
+`Layer.detectAndUpdateAreas` matches areas by comparing their vertex-ID *set*. Moving a room
+by mutating its existing vertices' coordinates therefore preserves the area's id, name and
+properties for free — which is why `src/ai/room-ops.js` translates vertices directly rather
+than using `Vertex.endDraggingVertex` or `Group.translate`, both of which delete and recreate
+lines and would mint new ids.
+
+When topology genuinely changes (a wall added or removed), areas *are* regenerated. Names are
+then carried onto the replacements by centroid containment. That match is a heuristic, so
+every carry is reported in the chat rather than applied silently.
+
+Moving a room that shares walls with its neighbours would deform them, so by default only its
+furniture moves and the chat says why. Ask again with `mode: "walls"` to override.
+
+## Undo
+
+One prompt is one undo step, however many operations it contained: the reducer
+(`src/reducers/ai-reducer.js`) pushes history exactly once. A batch that is rejected leaves
+no history entry at all, so the first Ctrl+Z after a failure does something useful.
+
+## Adding furniture types
+
+The model may only use types present in the catalog, so the way to teach it new furniture is
+to add a catalog element. `demo/src/catalog/utils/furniture-factory.jsx` builds simple ones
+from a spec — see `demo/src/catalog/items/bed/` for an example. Declare `width`/`depth`/
+`height` in `properties` and the digest reads the real size straight from the catalog.
+
+Mind the orientation convention documented in that factory: at rotation 0 an element's front
+faces `+y`, so a bed's headboard goes at `-y` and a dresser's drawers at `+y`.
+
+## Testing
+
+```
+npm run test-ai      # 36 headless tests: digest, validation, ops, undo semantics
+```
+
+No API key, browser or network needed — fixtures build real plans through the same class
+statics the UI uses, against a stub catalog (the demo catalog can't load in Node because its
+elements `require` images through webpack loaders).

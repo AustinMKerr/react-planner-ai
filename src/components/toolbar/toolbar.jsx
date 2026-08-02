@@ -1,7 +1,7 @@
 import React, { Component } from 'react';
 import PropTypes from 'prop-types';
 import { MdSettings, MdUndo, MdDirectionsRun } from 'react-icons/md';
-import { FaFile, FaMousePointer, FaPlus } from 'react-icons/fa';
+import { FaFile, FaMousePointer, FaPlus, FaMagic } from 'react-icons/fa';
 import ToolbarButton from './toolbar-button';
 import ToolbarSaveButton from './toolbar-save-button';
 import ToolbarLoadButton from './toolbar-load-button';
@@ -66,13 +66,17 @@ export default class Toolbar extends Component {
     return this.props.state.mode !== nextProps.state.mode ||
       this.props.height !== nextProps.height ||
       this.props.width !== nextProps.width ||
+      this.props.aiPanelOpen !== nextProps.aiPanelOpen ||
       this.props.state.alterate !== nextProps.state.alterate;
   }
 
   render() {
 
     let {
-      props: { state, width, height, toolbarButtons, allowProjectFileSupport },
+      props: {
+        state, width, height, toolbarButtons, allowProjectFileSupport,
+        aiEnabled, aiPanelOpen, toggleAIPanel
+      },
       context: { projectActions, viewer3DActions, translator }
     } = this;
 
@@ -144,6 +148,14 @@ export default class Toolbar extends Component {
           tooltip={translator.t('Configure project')}
           onClick={event => projectActions.openProjectConfigurator()}>
           <MdSettings />
+        </ToolbarButton>
+      },
+      {
+        index: 9, condition: !!aiEnabled, dom: <ToolbarButton
+          active={!!aiPanelOpen}
+          tooltip={translator.t('AI Assistant')}
+          onClick={event => toggleAIPanel && toggleAIPanel()}>
+          <FaMagic />
         </ToolbarButton>
       }
     ];

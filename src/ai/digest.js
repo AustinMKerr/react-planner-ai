@@ -144,6 +144,45 @@ function lengthFromProperty(element, key) {
   return typeof v === 'number' ? v : null;
 }
 
+/**
+ * The part of the plan the user is currently looking at, in model coordinates.
+ *
+ * Without this, "add a room" on an empty plan lands wherever the model guesses
+ * — typically near the origin, which is the *bottom* of the canvas and off
+ * screen, since the drawing is y-flipped (`translate(0, scene.height) scale(1,-1)`
+ * in viewer2d/state.jsx). Reporting the viewport lets new geometry appear where
+ * the user can actually see it.
+ */
+export function visibleRect(state) {
+  const viewer = state.get('viewer2D');
+  if (!viewer || viewer.isEmpty()) return null;
+
+  const a = viewer.get('a');
+  const d = viewer.get('d');
+  const e = viewer.get('e');
+  const f = viewer.get('f');
+  // viewerWidth/Height is the visible box; SVGWidth/Height is the whole scene.
+  // Using the latter here would always report the entire canvas as "visible".
+  const w = viewer.get('viewerWidth');
+  const h = viewer.get('viewerHeight');
+  if (![a, d, e, f, w, h].every(n => typeof n === 'number' && isFinite(n)) || !a || !d) return null;
+
+  const sceneHeight = state.getIn(['scene', 'height']);
+
+  // Undo the pan/zoom matrix, then undo the y-flip.
+  const svgX0 = -e / a;
+  const svgX1 = (w - e) / a;
+  const svgY0 = -f / d;
+  const svgY1 = (h - f) / d;
+
+  return {
+    minX: r1(Math.min(svgX0, svgX1)),
+    maxX: r1(Math.max(svgX0, svgX1)),
+    minY: r1(sceneHeight - Math.max(svgY0, svgY1)),
+    maxY: r1(sceneHeight - Math.min(svgY0, svgY1))
+  };
+}
+
 /** Catalog vocabulary, read live so it can never drift from `factoryElement`. */
 export function buildCatalogSummary(catalog) {
   const out = { walls: [], openings: [], items: [] };
@@ -229,6 +268,9 @@ export function buildDigest(state, opts = {}) {
       'largest y. rotation is degrees, positive counter-clockwise, 0 = as-drawn.',
     layerID,
     canvas: [scene.get('width'), scene.get('height')],
+    // Where the user is looking. Put new geometry here when nothing else
+    // constrains its position, so it does not land off screen.
+    viewport: visibleRect(state),
     bounds: null,
     selection: { rooms: [], walls: [], items: [], openings: [] },
     rooms: [],

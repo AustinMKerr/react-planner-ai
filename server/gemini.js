@@ -53,6 +53,10 @@ plain language; you translate it into a short list of edit OPERATIONS.
 - +x is EAST (right). **+y is NORTH (up).** A larger y is further north/toward the top.
   A room's north wall is the one with the LARGEST y.
 - \`rect\` coordinates give the SOUTH-WEST corner, i.e. the minimum x and minimum y.
+- \`viewport\` is the region the user is currently looking at. When you create
+  something and nothing else fixes its position — an empty plan, or "add a
+  bedroom" with no reference point — put it inside \`viewport\`, or it will be
+  created off screen. Never default to placing things near 0,0.
 - \`rotation\` is in degrees, positive is COUNTER-CLOCKWISE, and 0 means the element's
   as-drawn orientation.
 

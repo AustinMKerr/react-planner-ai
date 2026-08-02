@@ -4,6 +4,7 @@ import SidebarComponents from './sidebar/export';
 import FooterBarComponents from './footerbar/export';
 import Viewer2DComponents from './viewer2d/export';
 import StyleComponents from './style/export';
+import AIComponents from './ai/export';
 
 export {
   ToolbarComponents,
@@ -11,7 +12,8 @@ export {
   SidebarComponents,
   FooterBarComponents,
   Viewer2DComponents,
-  StyleComponents
+  StyleComponents,
+  AIComponents
 };
 
 export default {
@@ -20,5 +22,6 @@ export default {
   SidebarComponents,
   FooterBarComponents,
   Viewer2DComponents,
-  StyleComponents
+  StyleComponents,
+  AIComponents
 };
