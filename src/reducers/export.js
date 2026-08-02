@@ -1,3 +1,4 @@
+import ReactPlannerAIReducer from './ai-reducer';
 import ReactPlannerAreasReducer from './areas-reducer';
 import ReactPlannerHolesReducer from './holes-reducer';
 import ReactPlannerItemsReducer from './items-reducer';
@@ -10,6 +11,7 @@ import ReactPlannerViewer2dReducer from './viewer2d-reducer';
 import ReactPlannerViewer3dReducer from './viewer3d-reducer';
 
 export {
+  ReactPlannerAIReducer,
   ReactPlannerAreasReducer,
   ReactPlannerHolesReducer,
   ReactPlannerItemsReducer,
@@ -23,6 +25,7 @@ export {
 };
 
 export default {
+  ReactPlannerAIReducer,
   ReactPlannerAreasReducer,
   ReactPlannerHolesReducer,
   ReactPlannerItemsReducer,

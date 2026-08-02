@@ -8,10 +8,12 @@ import {
   LINE_ACTIONS,
   AREA_ACTIONS,
   SCENE_ACTIONS,
-  VERTEX_ACTIONS
+  VERTEX_ACTIONS,
+  AI_ACTIONS
 } from '../constants';
 
 import {
+  ReactPlannerAIReducer,
   ReactPlannerAreasReducer,
   ReactPlannerHolesReducer,
   ReactPlannerItemsReducer,
@@ -39,6 +41,7 @@ export default function appReducer(state, action) {
   if( GROUP_ACTIONS[action.type] ) return ReactPlannerGroupsReducer(...arguments);
   if( SCENE_ACTIONS[action.type] ) return ReactPlannerSceneReducer(...arguments);
   if( VERTEX_ACTIONS[action.type] ) return ReactPlannerVerticesReducer(...arguments);
+  if( AI_ACTIONS[action.type] ) return ReactPlannerAIReducer(...arguments);
 
   return state || initialState;
 };

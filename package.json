@@ -17,7 +17,13 @@
     "update-version-file": "const-version ./package.json ./src/version.js",
     "version": "npm run update-version-file && npm run build && npm run add-build-to-vcs",
     "postpublish": "npm run website-update",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start-server": "node server/index.js",
+    "build-render": "cross-env NODE_OPTIONS=--openssl-legacy-provider npm run build-demo",
+    "test-ai": "cross-env BABEL_ENV=commonjs babel-node scripts/ai-op-tests.js",
+    "test": "npm run test-ai"
+  },
+  "engines": {
+    "node": ">=20 <23"
   },
   "repository": {
     "type": "git",
@@ -65,9 +71,11 @@
   ],
   "homepage": "https://github.com/cvdlab/react-planner#readme",
   "dependencies": {
+    "@google/genai": "^1.30.0",
     "@mapbox/react-range": "0.0.7",
     "area-polygon": "1.0.1",
     "convert-units": "2.3.4",
+    "express": "^4.21.2",
     "html-webpack-plugin": "3.2.0",
     "immutable": "3.8.2",
     "immutablediff": "0.4.4",

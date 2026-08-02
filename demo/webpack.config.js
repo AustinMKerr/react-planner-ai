@@ -29,6 +29,15 @@ module.exports = (env, self) => {
       open: true,
       port: port,
       contentBase: path.join(__dirname, './dist'),
+      // The AI endpoint lives in the Express server (npm run start-server).
+      // In production the same server also serves this bundle, so the client
+      // always talks to a relative /api path.
+      proxy: {
+        '/api': {
+          target: process.env.API_PROXY_TARGET || 'http://localhost:3000',
+          changeOrigin: true
+        }
+      }
     },
     resolve: {
       extensions: ['.js', '.jsx'],
