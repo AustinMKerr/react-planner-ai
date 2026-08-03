@@ -17,94 +17,34 @@
  * code do the snapping, clustering and closing is the difference between
  * "usually works" and "reliably works".
  *
- * Coordinates here are IMAGE PIXELS with y increasing DOWNWARD, because that is
- * how the model sees the picture. trace.js converts to centimetres and flips y.
+ * Coordinates are IMAGE PIXELS with y increasing DOWNWARD, because that is how
+ * the model sees the picture. trace.js converts to centimetres and flips y.
+ *
+ * SHAPE NOTE — why this is so terse: Gemini compiles a responseSchema into a
+ * constrained decoder and rejects anything that "produces a constraint that has
+ * too many states for serving". Long descriptions, nested objects inside arrays
+ * and array length limits all inflate that count. So rectangles are flat
+ * scalars, polygons are a flat [x0,y0,x1,y1,...] number list rather than an
+ * array of point objects, and all guidance lives in the system instruction
+ * instead of in `description` fields.
  */
 
-const MAX_ROOMS = 40;
-const MAX_POLYGON_POINTS = 24;
-
-const PIXEL_POINT = {
-  type: 'object',
-  description: 'A point in image pixels. Origin is the top-left, y increases downward.',
-  properties: {
-    x: { type: 'number' },
-    y: { type: 'number' }
-  },
-  required: ['x', 'y']
-};
-
-const PIXEL_RECT = {
-  type: 'object',
-  description: 'Axis-aligned rectangle in image pixels. x,y is the TOP-LEFT corner.',
-  properties: {
-    x: { type: 'number' },
-    y: { type: 'number' },
-    width: { type: 'number' },
-    height: { type: 'number' }
-  },
-  required: ['x', 'y', 'width', 'height']
-};
-
-/*
- * How to convert pixels to centimetres. Read it off the drawing when possible —
- * architectural plans are covered in dimension strings, and getting this wrong
- * produces a plan that is proportionally perfect and absolutely useless.
- */
-const SCALE = {
-  type: 'object',
-  propertyOrdering: ['source', 'pixelsPerCm', 'reference', 'note'],
-  properties: {
-    source: {
-      type: 'string',
-      enum: ['dimension-annotation', 'scale-bar', 'estimate', 'none'],
-      description:
-        'Where the scale came from. Use "none" if you genuinely cannot tell — do ' +
-        'not guess a number, the app will ask the user instead.'
-    },
-    pixelsPerCm: {
-      type: 'number',
-      description: 'Image pixels per centimetre, when you can compute it directly.'
-    },
-    reference: {
-      type: 'object',
-      description:
-        'A measurement you actually read off the drawing: the two pixel endpoints ' +
-        'of the thing being measured, and its stated real length.',
-      propertyOrdering: ['a', 'b', 'lengthCm', 'label'],
-      properties: {
-        a: PIXEL_POINT,
-        b: PIXEL_POINT,
-        lengthCm: { type: 'number' },
-        label: { type: 'string', description: 'The text you read, e.g. "3600" or "12\'-0\\""' }
-      },
-      required: ['a', 'b', 'lengthCm']
-    },
-    note: { type: 'string', description: 'At most 15 words on how you determined this.' }
-  },
-  required: ['source']
-};
+const num = { type: 'number' };
+const str = { type: 'string' };
 
 const ROOM = {
   type: 'object',
-  propertyOrdering: ['name', 'shape', 'rect', 'polygon'],
+  propertyOrdering: ['name', 'shape', 'x', 'y', 'w', 'h', 'points'],
   properties: {
-    name: {
-      type: 'string',
-      description: 'The room label from the drawing if there is one, else a sensible name.'
-    },
-    shape: {
-      type: 'string',
-      enum: ['rect', 'polygon'],
-      description: 'Use "rect" whenever the room is a rectangle — it traces far more reliably.'
-    },
-    rect: PIXEL_RECT,
-    polygon: {
-      type: 'array',
-      description: 'Corners in order, for non-rectangular rooms only.',
-      items: PIXEL_POINT,
-      maxItems: MAX_POLYGON_POINTS
-    }
+    name: str,
+    shape: { type: 'string', enum: ['rect', 'polygon'] },
+    // Top-left corner plus size, in image pixels.
+    x: num,
+    y: num,
+    w: num,
+    h: num,
+    // Flat x,y pairs, polygons only.
+    points: { type: 'array', items: num }
   },
   required: ['name', 'shape']
 };
@@ -113,60 +53,129 @@ const OPENING = {
   type: 'object',
   propertyOrdering: ['type', 'room', 'side', 'offset'],
   properties: {
-    type: { type: 'string', description: 'A catalog opening type, e.g. "door" or "window".' },
-    room: { type: 'string', description: 'The name of the room it opens into.' },
-    side: {
-      type: 'string',
-      enum: ['north', 'south', 'east', 'west'],
-      description: 'Which wall of that room, in the FINISHED plan where north is up.'
-    },
-    offset: {
-      type: 'number',
-      description: 'Position along that wall, 0 to 1, measured west-to-east or south-to-north.'
-    }
+    type: str,
+    room: str,
+    side: { type: 'string', enum: ['north', 'south', 'east', 'west'] },
+    offset: num
   },
   required: ['type', 'room', 'side']
 };
 
 const ITEM = {
   type: 'object',
-  propertyOrdering: ['type', 'room', 'at', 'rotation'],
+  propertyOrdering: ['type', 'room', 'x', 'y', 'rotation'],
   properties: {
-    type: { type: 'string', description: 'A catalog furniture type. Only use types you were given.' },
-    room: { type: 'string' },
-    at: PIXEL_POINT,
-    rotation: { type: 'number', description: 'Degrees, positive counter-clockwise, 0 = facing north.' }
+    type: str,
+    room: str,
+    x: num,
+    y: num,
+    rotation: num
   },
   required: ['type', 'room']
+};
+
+const SCALE = {
+  type: 'object',
+  propertyOrdering: ['source', 'pixelsPerCm', 'ax', 'ay', 'bx', 'by', 'lengthCm', 'label'],
+  properties: {
+    source: {
+      type: 'string',
+      enum: ['dimension-annotation', 'scale-bar', 'estimate', 'none']
+    },
+    pixelsPerCm: num,
+    // A measurement actually read off the drawing: its two pixel endpoints and
+    // the real length printed against it.
+    ax: num,
+    ay: num,
+    bx: num,
+    by: num,
+    lengthCm: num,
+    label: str
+  },
+  required: ['source']
 };
 
 const TRACE_SCHEMA = {
   type: 'object',
   propertyOrdering: ['message', 'confidence', 'scale', 'rooms', 'openings', 'items'],
   properties: {
-    message: {
-      type: 'string',
-      description:
-        'One or two sentences for the user: what you found, and anything you were ' +
-        'unsure about. Say so plainly if the image is not a floorplan.'
-    },
-    confidence: {
-      type: 'string',
-      enum: ['high', 'medium', 'low'],
-      description:
-        'high for a clean architectural drawing; low for a photo, a perspective ' +
-        'rendering, or anything you had to guess at.'
-    },
+    message: str,
+    confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
     scale: SCALE,
-    rooms: { type: 'array', items: ROOM, maxItems: MAX_ROOMS },
+    rooms: { type: 'array', items: ROOM },
     openings: { type: 'array', items: OPENING },
     items: { type: 'array', items: ITEM }
   },
   required: ['message', 'confidence', 'rooms']
 };
 
+/**
+ * Expand the flat wire format into the nested shape `src/ai/trace.js` works
+ * with. Done once at the boundary so the geometry code stays readable.
+ */
+function expandDescription(raw) {
+  if (!raw || typeof raw !== 'object') return { rooms: [] };
+
+  const out = {
+    message: typeof raw.message === 'string' ? raw.message : '',
+    confidence: raw.confidence || 'medium',
+    rooms: [],
+    openings: [],
+    items: []
+  };
+
+  const s = raw.scale;
+  if (s && typeof s === 'object') {
+    out.scale = { source: s.source, note: s.label ? `read "${s.label}" off the drawing` : undefined };
+    if (typeof s.pixelsPerCm === 'number') out.scale.pixelsPerCm = s.pixelsPerCm;
+    if (typeof s.lengthCm === 'number' &&
+        [s.ax, s.ay, s.bx, s.by].every(v => typeof v === 'number')) {
+      out.scale.reference = {
+        a: { x: s.ax, y: s.ay },
+        b: { x: s.bx, y: s.by },
+        lengthCm: s.lengthCm,
+        label: s.label
+      };
+    }
+  }
+
+  (Array.isArray(raw.rooms) ? raw.rooms : []).forEach(room => {
+    if (!room || !room.name) return;
+    if (room.shape === 'polygon' && Array.isArray(room.points) && room.points.length >= 6) {
+      const polygon = [];
+      for (let i = 0; i + 1 < room.points.length; i += 2) {
+        polygon.push({ x: room.points[i], y: room.points[i + 1] });
+      }
+      out.rooms.push({ name: room.name, shape: 'polygon', polygon });
+      return;
+    }
+    if ([room.x, room.y, room.w, room.h].every(v => typeof v === 'number')) {
+      out.rooms.push({
+        name: room.name,
+        shape: 'rect',
+        rect: { x: room.x, y: room.y, width: room.w, height: room.h }
+      });
+    }
+  });
+
+  (Array.isArray(raw.openings) ? raw.openings : []).forEach(o => {
+    if (o && o.type && o.room && o.side) out.openings.push(o);
+  });
+
+  (Array.isArray(raw.items) ? raw.items : []).forEach(item => {
+    if (!item || !item.type || !item.room) return;
+    const entry = { type: item.type, room: item.room };
+    if (typeof item.x === 'number' && typeof item.y === 'number') {
+      entry.at = { x: item.x, y: item.y };
+    }
+    if (typeof item.rotation === 'number') entry.rotation = item.rotation;
+    out.items.push(entry);
+  });
+
+  return out;
+}
+
 module.exports = {
   TRACE_SCHEMA,
-  MAX_ROOMS,
-  MAX_POLYGON_POINTS
+  expandDescription
 };

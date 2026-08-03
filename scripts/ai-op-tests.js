@@ -3,7 +3,7 @@ import assert from 'assert';
 import { applyOps } from '../src/ai/apply-ops';
 import { buildDigest } from '../src/ai/digest';
 import { validateOps } from '../shared/validate-ops';
-import { RESPONSE_SCHEMA, OP, MAX_OPS } from '../shared/ops-schema';
+import { RESPONSE_SCHEMA, OP, MAX_OPS, expandOp } from '../shared/ops-schema';
 import {
   singleRoom, twoRoomsDetached, twoRoomsDiagonal, twoRoomsShared,
   findAreaAt, selectArea, LAYER
@@ -114,12 +114,54 @@ test('no op field can carry a vertex list — the largest geometry is one rectan
   assert.deepStrictEqual(arrays, ['targets'], 'targets is the only array field');
   assert.strictEqual(OP.properties.targets.items.type, 'string');
 
-  // create_room takes a rect, deliberately not a polygon: four numbers, not an
-  // arbitrary vertex list.
-  assert.deepStrictEqual(
-    Object.keys(OP.properties.rect.properties).sort(),
-    ['height', 'width', 'x', 'y']
-  );
+  // Every other field is a scalar, so geometry can only ever arrive a few
+  // numbers at a time. create_room takes four of them, deliberately not a
+  // polygon.
+  const nonScalar = Object.keys(OP.properties)
+    .filter(k => k !== 'targets')
+    .filter(k => OP.properties[k].type !== 'string' && OP.properties[k].type !== 'number');
+  assert.deepStrictEqual(nonScalar, [], `every non-targets field is a scalar (got ${nonScalar})`);
+
+  ['rectX', 'rectY', 'rectW', 'rectH'].forEach(k => {
+    assert.strictEqual(OP.properties[k].type, 'number');
+  });
+});
+
+test('the flat wire format expands to the shape the engine applies', () => {
+  // Coordinates are flattened purely to stay inside Gemini's decoder budget;
+  // the translation must be exact, or every anchored op silently loses its
+  // placement.
+  const expanded = expandOp({
+    op: 'add_item', elementType: 'sofa',
+    anchorRef: 'room:Study', anchorPlace: 'n', anchorMargin: 30, anchorAlign: 'inside'
+  });
+  assert.deepStrictEqual(expanded.anchor,
+    { ref: 'room:Study', place: 'n', margin: 30, align: 'inside' });
+
+  const rect = expandOp({ op: 'create_room', rectX: 1, rectY: 2, rectW: 3, rectH: 4 });
+  assert.deepStrictEqual(rect.rect, { x: 1, y: 2, width: 3, height: 4 });
+
+  const wall = expandOp({ op: 'add_wall', ax: 0, ay: 0, bx: 100, by: 0 });
+  assert.deepStrictEqual(wall.a, { x: 0, y: 0 });
+  assert.deepStrictEqual(wall.b, { x: 100, y: 0 });
+
+  const moved = expandOp({ op: 'move', target: 'i1', dx: -50, dy: 0 });
+  assert.deepStrictEqual(moved.by, { dx: -50, dy: 0 });
+
+  // Already-nested input (the tracer, the tests) must pass through untouched.
+  const nested = expandOp({ op: 'move_room', target: 'r1', by: { dx: 5, dy: 6 } });
+  assert.deepStrictEqual(nested.by, { dx: 5, dy: 6 });
+});
+
+test('an expanded op is accepted by the validator end to end', () => {
+  const { state } = singleRoom();
+  const roomID = findAreaAt(state, 200, 150);
+
+  // Exactly what the wire format would deliver for "move it south-east".
+  const wire = { op: 'move_room', target: roomID, anchorRef: 'scene', anchorPlace: 'se' };
+  const r = applyOps(state, [expandOp(wire)]);
+
+  assert.strictEqual(r.ok, true, JSON.stringify(r.results));
 });
 
 test('a batch is capped, so no amount of ops adds up to a full plan', () => {
