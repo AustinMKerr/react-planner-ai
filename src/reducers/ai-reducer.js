@@ -12,7 +12,8 @@ export default function (state, action) {
 
       const { state: next, ok } = applyOps(withHistory, action.ops, {
         mode: action.mode,
-        layerID: action.layerID
+        layerID: action.layerID,
+        maxOps: action.maxOps
       });
 
       // Nothing changed (an atomic batch that rolled back): drop the history

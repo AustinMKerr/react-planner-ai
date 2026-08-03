@@ -2,16 +2,27 @@ services:
   - type: web
     name: react-planner-ai
     runtime: node
-    plan: starter
+    # Free instances spin down after ~15 minutes idle; the next request wakes
+    # them and takes roughly a minute. Bump to `starter` if that matters.
+    plan: free
     region: oregon
     branch: master
     autoDeploy: true
     healthCheckPath: /healthz
-    # webpack 4 hashes with OpenSSL md4, which Node >= 17 removed. The legacy
-    # provider is scoped to the build only — the server itself runs clean.
-    buildCommand: >-
-      yarn install --frozen-lockfile &&
-      NODE_OPTIONS=--openssl-legacy-provider yarn build-demo
+    # No webpack step here on purpose. The bundle peaks at ~750 MB of RSS to
+    # build, and a free instance has 512 MB, so building on deploy would be
+    # killed. demo/dist is committed, so the server just serves it.
+    #
+    # THE TRADE: after changing anything under src/ or demo/src/, run
+    # `npm run build:deploy` and commit demo/dist, or the deployed app will not
+    # change. `npm run verify-dist` fails the build if you forget.
+    #
+    # On a paid instance, swap this for:
+    #   yarn install --frozen-lockfile &&
+    #   NODE_OPTIONS=--openssl-legacy-provider yarn build-demo
+    # (the OpenSSL flag is needed because webpack 4 hashes with md4, which
+    # Node >= 17 removed; it is scoped to the build, never the server.)
+    buildCommand: yarn install --frozen-lockfile && npm run verify-dist
     startCommand: node server/index.js
     envVars:
       - key: NODE_VERSION
@@ -19,10 +30,14 @@ services:
       # Set this in the Render dashboard during Blueprint creation.
       - key: GEMINI_API_KEY
         sync: false
+      # If this model is not available to the key, the server falls back
+      # through known-good ones and logs which it used.
       - key: GEMINI_MODEL
-        value: gemini-3.6-flash
+        value: gemini-2.5-flash
       - key: AI_RATE_LIMIT_PER_MIN
         value: "20"
+      - key: AI_TRACE_RATE_LIMIT_PER_MIN
+        value: "6"
       - key: AI_TIMEOUT_MS
         value: "45000"
       # PORT is injected by Render — do not declare it.

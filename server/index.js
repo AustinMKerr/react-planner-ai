@@ -5,6 +5,7 @@ const path = require('path');
 const express = require('express');
 
 const aiRouter = require('./routes/ai-edit');
+const aiTraceRouter = require('./routes/ai-trace');
 
 const DIST_DIR = path.join(__dirname, '..', 'demo', 'dist');
 const INDEX_HTML = path.join(DIST_DIR, 'index.html');
@@ -15,6 +16,10 @@ const pkg = require('../package.json');
 const app = express();
 
 app.disable('x-powered-by');
+
+// Blueprint images are base64 in the body, so that route needs a far larger
+// ceiling than the chat one. Keep them separate rather than raising both.
+app.use('/api/ai/trace', express.json({ limit: '12mb' }));
 app.use(express.json({ limit: '256kb' }));
 
 /*
@@ -32,6 +37,7 @@ app.get('/healthz', (req, res) => {
 });
 
 // Mounted before the static handler so no built file can shadow an API route.
+app.use('/api/ai', aiTraceRouter);
 app.use('/api/ai', aiRouter);
 
 // Anything else under /api is a client mistake, not an SPA route.

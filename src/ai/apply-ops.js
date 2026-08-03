@@ -801,10 +801,18 @@ export function applyOps(state, ops, options = {}) {
     return { state, results: [], ok: true, carried: [] };
   }
 
-  if (ops.length > MAX_OPS) {
+  /*
+   * The chat path stays capped at MAX_OPS (25) — that cap is one of the things
+   * stopping the model from emitting a whole plan through conversation.
+   * Tracing a blueprint legitimately needs far more, so it passes its own
+   * ceiling. Everything else is unchanged: each op is still validated
+   * individually, still applied through the class layer, still one undo step.
+   */
+  const maxOps = options.maxOps || MAX_OPS;
+  if (ops.length > maxOps) {
     return {
       state,
-      results: [bad(-1, null, `too many operations (${ops.length} > ${MAX_OPS})`)],
+      results: [bad(-1, null, `too many operations (${ops.length} > ${maxOps})`)],
       ok: false,
       carried: []
     };

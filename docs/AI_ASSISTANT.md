@@ -77,6 +77,49 @@ One prompt is one undo step, however many operations it contained: the reducer
 (`src/reducers/ai-reducer.js`) pushes history exactly once. A batch that is rejected leaves
 no history entry at all, so the first Ctrl+Z after a failure does something useful.
 
+## Tracing a floorplan image
+
+**Trace a floorplan image…** in the chat panel takes a PNG/JPEG/WEBP/GIF of a floorplan and
+rebuilds it as real walls, rooms, doors and furniture.
+
+It runs in two phases, for the same reason the chat does:
+
+1. **The model describes structure** (`shared/trace-schema.js`) — rooms as rectangles in the
+   image's own pixel space, which doors sit on which wall, what furniture is where. It does
+   not emit walls, coordinates in centimetres, or operations.
+2. **Code does the geometry** (`src/ai/trace.js`) — converts pixels to centimetres, flips the
+   y axis, and *clusters near-identical edge coordinates* so adjoining rooms genuinely share
+   a wall line before snapping everything to a grid.
+
+That clustering step is the whole ballgame. A vision model reading two rooms side by side
+reports one edge at 400px and its neighbour starting at 396px. Left alone that is two walls
+4px apart, and since react-planner finds rooms by graph cycles over *shared* vertices,
+neither room closes — you get lines and no floors. Collapsing them onto one line is what
+makes a trace produce actual rooms.
+
+### Scale
+
+Getting scale wrong yields a plan that is proportionally perfect and completely the wrong
+size, so the model is told to read it off the drawing — a dimension string or a scale bar —
+and to report `source: "none"` rather than guess. When it can't tell, the panel asks you how
+wide the plan is and rescales **locally**, with no second vision call.
+
+### What to expect
+
+A clean top-down architectural drawing traces well. A hand sketch is workable. A 3D
+perspective rendering is a much weaker case — recovering plan geometry from perspective is
+unreliable, and the model is told to report low confidence and say so.
+
+Treat the result as a **draft you clean up**, not a CAD conversion. A trace always asks
+before applying, and the whole thing is one undo step.
+
+### The op cap
+
+Chat batches stay capped at 25 operations — that cap is part of what stops the model emitting
+a plan through conversation. A real floorplan legitimately needs far more, so the trace path
+passes its own ceiling (`TRACE_MAX_OPS`). Everything else is unchanged: each operation is
+still validated individually and still applied through the class layer.
+
 ## Adding furniture types
 
 The model may only use types present in the catalog, so the way to teach it new furniture is
