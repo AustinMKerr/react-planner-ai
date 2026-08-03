@@ -30,10 +30,14 @@ services:
       # Set this in the Render dashboard during Blueprint creation.
       - key: GEMINI_API_KEY
         sync: false
+      # If this model is not available to the key, the server falls back
+      # through known-good ones and logs which it used.
       - key: GEMINI_MODEL
-        value: gemini-3.6-flash
+        value: gemini-2.5-flash
       - key: AI_RATE_LIMIT_PER_MIN
         value: "20"
+      - key: AI_TRACE_RATE_LIMIT_PER_MIN
+        value: "6"
       - key: AI_TIMEOUT_MS
         value: "45000"
       # PORT is injected by Render — do not declare it.

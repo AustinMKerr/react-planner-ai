@@ -58,6 +58,18 @@ router.post('/edit', async (req, res) => {
     if (err && (err.code === 'bad_json' || err.code === 'empty_response')) {
       return fail(res, 502, 'bad_response', 'The AI assistant returned an unusable response. Try rephrasing.');
     }
+    if (err && err.code === 'no_model') {
+      // Naming the model is what makes this diagnosable — a wrong GEMINI_MODEL
+      // otherwise looks identical to the server being down.
+      return fail(res, 502, 'no_model', err.message);
+    }
+    // Gemini's 4xx messages say things like "API key not valid" or "quota
+    // exceeded" — exactly what the user needs, and free of anything secret.
+    // 5xx bodies can echo request content, so those stay generic.
+    const status = Number(err && (err.status || err.code));
+    if (status >= 400 && status < 500 && err.message) {
+      return fail(res, 502, 'upstream', `Gemini rejected the request: ${err.message}`);
+    }
     return fail(res, 502, 'upstream', 'The AI assistant is unavailable right now.');
   }
 

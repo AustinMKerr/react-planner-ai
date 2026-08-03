@@ -22,7 +22,8 @@
     "build:deploy": "npm run build-render && node scripts/dist-stamp.js write",
     "verify-dist": "node scripts/dist-stamp.js verify",
     "test-ai": "cross-env BABEL_ENV=commonjs babel-node scripts/ai-op-tests.js",
-    "test": "npm run test-ai"
+    "test-trace": "cross-env BABEL_ENV=commonjs babel-node scripts/ai-trace-tests.js",
+    "test": "npm run test-ai && npm run test-trace"
   },
   "engines": {
     "node": ">=20 <23"

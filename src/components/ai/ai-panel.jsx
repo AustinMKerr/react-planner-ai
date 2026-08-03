@@ -3,9 +3,10 @@ import PropTypes from 'prop-types';
 
 import * as SharedStyle from '../../shared-style';
 import AIMessage from './ai-message';
-import { buildDigest } from '../../ai/digest';
+import { buildDigest, buildCatalogSummary, visibleRect } from '../../ai/digest';
 import { applyOps } from '../../ai/apply-ops';
-import { requestEdit } from '../../ai/client';
+import { traceToOps } from '../../ai/trace';
+import { requestEdit, requestTrace, readImageFile } from '../../ai/client';
 
 /**
  * The AI chat drawer.
@@ -24,12 +25,22 @@ const CONFIRM_THRESHOLD = 3;
 const DESTRUCTIVE = /^(delete|delete_room)$/;
 const HISTORY_TURNS = 8;
 
+// Tracing a real floorplan legitimately needs far more operations than a chat
+// turn. The chat path keeps its own much lower cap.
+const TRACE_MAX_OPS = 500;
+
 /*
- * Words that can only mean "the thing I am pointing at". Deliberately excludes
- * "it", which is usually anaphoric ("move it to the corner" right after
- * creating a room) rather than deictic, and is far too common to block on.
+ * Words that can mean "the thing I am pointing at". Excludes "it", which is
+ * usually anaphoric ("move it to the corner" right after creating a room)
+ * rather than deictic, and far too common to block on.
+ *
+ * Only consulted for SHORT prompts. "Move this over there" is unanswerable with
+ * nothing selected; "This is modern and minimalist, I need one floor with four
+ * units…" is a design brief that merely happens to start with "This", and
+ * blocking it was worse than useless.
  */
 const DEICTIC = /\b(this|that|these|those|here|there)\b/i;
+const DEICTIC_MAX_WORDS = 10;
 
 const STYLE_PANEL = {
   display: 'flex',
@@ -135,9 +146,15 @@ export default class AIPanel extends Component {
       messages: [],
       draft: '',
       busy: false,
-      pending: null
+      pending: null,
+      // A trace whose scale could not be read waits here for a width, so the
+      // description can be re-converted without another vision call.
+      awaitingScale: null,
+      scaleDraft: ''
     };
     this.logRef = null;
+    this.fileRef = null;
+    this.onPickImage = this.onPickImage.bind(this);
     this.onStartResize = this.onStartResize.bind(this);
     this.onResize = this.onResize.bind(this);
     this.onStopResize = this.onStopResize.bind(this);
@@ -224,15 +241,179 @@ export default class AIPanel extends Component {
     }
   }
 
-  commit(ops, message, dry) {
-    this.props.aiActions.applyAIOps(ops, { mode: 'atomic' });
+  commit(ops, message, dry, options = {}) {
+    this.props.aiActions.applyAIOps(ops, {
+      mode: options.mode || 'atomic',
+      maxOps: options.maxOps
+    });
     this.push({
       role: 'assistant',
       text: message,
-      results: dry.results,
+      // A trace produces hundreds of lines; showing every one buries the point.
+      results: dry.results.length > 12
+        ? dry.results.filter(r => r.status !== 'ok').slice(0, 8)
+        : dry.results,
       carried: dry.carried,
       applied: true
     });
+  }
+
+  /* --- blueprint tracing ---------------------------------------------- */
+
+  /** Where a traced plan should land: the top-left of what the user is looking at. */
+  traceOrigin() {
+    const view = visibleRect(this.props.state);
+    if (!view) return { x: 100, y: 100 };
+    const inset = Math.min((view.maxX - view.minX) * 0.08, 100);
+    return { x: view.minX + inset, y: view.minY + inset };
+  }
+
+  catalogTypeSets() {
+    const catalog = buildCatalogSummary(this.props.state.get('catalog'));
+    return {
+      items: new Set((catalog.items || []).map(i => i.type)),
+      openings: new Set((catalog.openings || []).map(o => o.type))
+    };
+  }
+
+  /** Convert a description into ops and either apply or ask for a scale. */
+  convertTrace(description, overallWidthCm) {
+    const result = traceToOps(description, {
+      origin: this.traceOrigin(),
+      catalogTypes: this.catalogTypeSets(),
+      overallWidthCm
+    });
+
+    if (!result.ok && result.needsScale) {
+      this.push({
+        role: 'assistant',
+        text:
+          `${description.message || ''} ${result.reason} ` +
+          'How wide is the whole plan, roughly? Give me metres and I will scale it.'.trim()
+      });
+      this.setState({ busy: false, awaitingScale: { description }, scaleDraft: '' });
+      return;
+    }
+
+    if (!result.ok) {
+      this.push({ role: 'assistant', error: true, text: result.reason });
+      this.setState({ busy: false, awaitingScale: null });
+      return;
+    }
+
+    const dry = (() => {
+      try {
+        return applyOps(this.props.state, result.ops, {
+          mode: 'best_effort', maxOps: TRACE_MAX_OPS
+        });
+      } catch (e) {
+        return { ok: false, results: [{ status: 'error', message: e.message }], carried: [] };
+      }
+    })();
+
+    const applied = dry.results.filter(r => r.status === 'ok').length;
+    if (!applied) {
+      this.push({
+        role: 'assistant',
+        error: true,
+        text: 'I read the plan but none of it could be drawn.',
+        results: dry.results.slice(0, 8)
+      });
+      this.setState({ busy: false, awaitingScale: null });
+      return;
+    }
+
+    const roomCount = result.ops.filter(o => o.op === 'create_room').length;
+    const detail = [
+      `${roomCount} room${roomCount === 1 ? '' : 's'}`,
+      `${result.ops.filter(o => o.op === 'add_opening').length} doors/windows`,
+      `${result.ops.filter(o => o.op === 'add_item').length} items`
+    ].join(', ');
+
+    const scaleNote = result.scale.note
+      ? ` Scale: ${result.scale.note}`
+      : ` Scale from ${result.scale.source}.`;
+
+    // Always confirm a trace — it is a big change, and the scale may be wrong
+    // in a way only the user can see.
+    this.push({
+      role: 'assistant',
+      text:
+        `${description.message || 'Traced the plan.'} I can draw ${detail}.${scaleNote}` +
+        (description.confidence === 'low'
+          ? ' Confidence is low on this image, so check it carefully.'
+          : ''),
+      results: dry.results.filter(r => r.status !== 'ok').slice(0, 8),
+      warnings: result.warnings,
+      awaitingConfirm: true
+    });
+
+    this.setState({
+      busy: false,
+      awaitingScale: null,
+      pending: {
+        ops: result.ops,
+        text: 'Traced the floorplan.',
+        dry,
+        maxOps: TRACE_MAX_OPS,
+        mode: 'best_effort'
+      }
+    });
+  }
+
+  onPickImage(event) {
+    const file = event.target.files && event.target.files[0];
+    // Reset so picking the same file twice still fires a change event.
+    event.target.value = '';
+    if (!file) return;
+
+    this.push({ role: 'user', text: `📐 Trace this floorplan: ${file.name}` });
+    this.setState({ busy: true, pending: null, awaitingScale: null });
+
+    readImageFile(file)
+      .then(({ image, imageWidth, imageHeight }) =>
+        requestTrace({
+          image,
+          imageWidth,
+          imageHeight,
+          catalog: buildCatalogSummary(this.props.state.get('catalog')),
+          hint: this.state.draft.trim() || undefined
+        })
+      )
+      .then(response => {
+        const description = response.description || {};
+        if (!description.rooms || !description.rooms.length) {
+          this.push({
+            role: 'assistant',
+            error: true,
+            text: description.message || 'I could not find a floorplan in that image.'
+          });
+          this.setState({ busy: false });
+          return;
+        }
+        this.setState({ draft: '' });
+        this.convertTrace(description);
+      })
+      .catch(err => {
+        this.push({
+          role: 'assistant',
+          error: true,
+          text: err && err.message ? err.message : 'Could not read that image.'
+        });
+        this.setState({ busy: false });
+      });
+  }
+
+  submitScale() {
+    const metres = parseFloat(this.state.scaleDraft);
+    if (!isFinite(metres) || metres <= 0) return;
+    const pending = this.state.awaitingScale;
+    if (!pending) return;
+
+    this.push({ role: 'user', text: `${metres} m wide` });
+    this.setState({ busy: true, scaleDraft: '' });
+    // No second model call — the description is still in hand.
+    this.convertTrace(pending.description, metres * 100);
   }
 
   send() {
@@ -242,11 +423,12 @@ export default class AIPanel extends Component {
     const { state } = this.props;
     const selectionLabel = this.currentSelectionLabel();
 
-    // Cheap client-side guard: "move this over there" as an opening line, with
-    // nothing selected, is unanswerable — asking here is instant and free.
-    // Once there is conversation history the referent may well be in it, so the
-    // model gets to try rather than being second-guessed.
-    if (DEICTIC.test(prompt) && !selectionLabel && this.state.messages.length === 0) {
+    // Cheap client-side guard: a SHORT opening line like "move this over there"
+    // with nothing selected is unanswerable, so asking here is instant and free.
+    // Anything longer is a real brief and goes to the model untouched, as does
+    // anything once there is history to resolve the referent against.
+    const isShort = prompt.split(/\s+/).length <= DEICTIC_MAX_WORDS;
+    if (isShort && DEICTIC.test(prompt) && !selectionLabel && this.state.messages.length === 0) {
       this.push({ role: 'user', text: prompt });
       this.push({
         role: 'assistant',
@@ -315,8 +497,23 @@ export default class AIPanel extends Component {
     const pending = this.state.pending;
     if (!pending) return;
     // The plan may have changed while the confirmation sat there, so re-run.
-    const dry = this.dryRun(pending.ops);
-    if (!dry.ok) {
+    const dry = (() => {
+      try {
+        return applyOps(this.props.state, pending.ops, {
+          mode: pending.mode || 'atomic',
+          maxOps: pending.maxOps
+        });
+      } catch (e) {
+        return { ok: false, results: [{ status: 'error', message: e.message }], carried: [] };
+      }
+    })();
+
+    // A traced batch runs best-effort, so partial success is a success.
+    const usable = pending.mode === 'best_effort'
+      ? dry.results.some(r => r.status === 'ok')
+      : dry.ok;
+
+    if (!usable) {
       this.push({
         role: 'assistant',
         error: true,
@@ -330,7 +527,10 @@ export default class AIPanel extends Component {
       pending: null,
       messages: prev.messages.map(m => (m.awaitingConfirm ? { ...m, awaitingConfirm: false } : m))
     }));
-    this.commit(pending.ops, 'Applied.', dry);
+    this.commit(pending.ops, pending.text || 'Applied.', dry, {
+      mode: pending.mode,
+      maxOps: pending.maxOps
+    });
   }
 
   discardPending() {
@@ -367,7 +567,7 @@ export default class AIPanel extends Component {
 
   render() {
     const { width, height, onClose, projectActions } = this.props;
-    const { messages, draft, busy, pending } = this.state;
+    const { messages, draft, busy, pending, awaitingScale, scaleDraft } = this.state;
     const selectionLabel = this.currentSelectionLabel();
 
     return (
@@ -424,6 +624,33 @@ export default class AIPanel extends Component {
         </div>
 
         <div style={STYLE_COMPOSER}>
+          {awaitingScale ? (
+            <div style={{ marginBottom: '8px' }}>
+              <div style={{ ...STYLE_CHIP, backgroundColor: SharedStyle.MATERIAL_COLORS[500].orange }}>
+                How wide is the plan?
+              </div>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <input
+                  style={{ ...STYLE_TEXTAREA, minHeight: 0, height: '28px', flex: '1 1 auto' }}
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  placeholder="metres"
+                  value={scaleDraft}
+                  onChange={e => this.setState({ scaleDraft: e.target.value })}
+                  onKeyDown={e => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') { e.preventDefault(); this.submitScale(); }
+                  }}
+                />
+                <button
+                  style={{ ...STYLE_SEND, marginTop: 0, width: 'auto', padding: '5px 12px' }}
+                  onClick={() => this.submitScale()}
+                >Scale</button>
+              </div>
+            </div>
+          ) : null}
+
           {selectionLabel ? (
             <div style={STYLE_CHIP}>{`"this" = ${selectionLabel}`}</div>
           ) : null}
@@ -437,6 +664,26 @@ export default class AIPanel extends Component {
           />
           <button style={STYLE_SEND} onClick={this.send} disabled={busy || !draft.trim()}>
             {busy ? 'Working…' : 'Send'}
+          </button>
+
+          <input
+            ref={ref => { this.fileRef = ref; }}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            style={{ display: 'none' }}
+            onChange={this.onPickImage}
+          />
+          <button
+            style={{
+              ...STYLE_SEND,
+              marginTop: '6px',
+              backgroundColor: SharedStyle.PRIMARY_COLOR.input
+            }}
+            title="Read a floorplan image and rebuild it as walls and rooms"
+            disabled={busy}
+            onClick={() => this.fileRef && this.fileRef.click()}
+          >
+            Trace a floorplan image…
           </button>
         </div>
       </aside>

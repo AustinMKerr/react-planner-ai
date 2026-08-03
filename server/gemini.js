@@ -1,10 +1,43 @@
 'use strict';
 
 const { RESPONSE_SCHEMA, MAX_OPS } = require('../shared/ops-schema');
+const { TRACE_SCHEMA } = require('../shared/trace-schema');
 
-const DEFAULT_MODEL = 'gemini-3.6-flash';
+const DEFAULT_MODEL = 'gemini-2.5-flash';
 const DEFAULT_TIMEOUT_MS = 45000;
 const MAX_HISTORY_TURNS = 8;
+
+/*
+ * Model availability varies by key, project and SDK version, and a wrong name
+ * fails every request with an opaque upstream error. So rather than betting on
+ * one id, try the configured model first and fall back through known-good ones,
+ * remembering whichever works for the life of the process.
+ */
+const FALLBACK_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-flash-latest',
+  'gemini-2.5-pro'
+];
+
+let resolvedModel = null;
+
+function modelCandidates() {
+  if (resolvedModel) return [resolvedModel];
+  const configured = process.env.GEMINI_MODEL;
+  const list = configured ? [configured] : [];
+  FALLBACK_MODELS.forEach(m => {
+    if (list.indexOf(m) === -1) list.push(m);
+  });
+  return list;
+}
+
+/** Does this error mean "that model does not exist / is not available to you"? */
+function isUnknownModel(err) {
+  const status = Number(err && (err.status || err.code));
+  const message = String((err && err.message) || '');
+  if (status === 404) return true;
+  return /not found|not supported|does not exist|unsupported model|invalid model/i.test(message);
+}
 
 let clientPromise = null;
 
@@ -163,9 +196,8 @@ function isRetryable(err) {
   return n >= 500 && n < 600;
 }
 
-async function callOnce({ prompt, digest, history, signal }) {
+async function callOnce({ prompt, digest, history, signal, model }) {
   const ai = await getClient();
-  const model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
 
   const response = await ai.models.generateContent({
     model,
@@ -216,23 +248,213 @@ async function callOnce({ prompt, digest, history, signal }) {
 async function requestEdit({ prompt, digest, history }) {
   const timeoutMs = Number(process.env.AI_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
 
-  const attempt = async () => {
+  const attempt = async model => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      return await callOnce({ prompt, digest, history, signal: controller.signal });
+      return await callOnce({ prompt, digest, history, signal: controller.signal, model });
     } finally {
       clearTimeout(timer);
     }
   };
 
-  try {
-    return await attempt();
-  } catch (err) {
-    if (!isRetryable(err)) throw err;
-    console.warn('[gemini] retrying after retryable error:', err.message);
-    return attempt();
+  const candidates = modelCandidates();
+  let lastError;
+
+  for (const model of candidates) {
+    try {
+      const result = await attempt(model);
+      if (resolvedModel !== model) {
+        resolvedModel = model;
+        console.log(`[gemini] using model "${model}"`);
+      }
+      return result;
+    } catch (err) {
+      lastError = err;
+      if (isUnknownModel(err)) {
+        console.warn(`[gemini] model "${model}" unavailable (${err.message}); trying next`);
+        continue;
+      }
+      if (isRetryable(err)) {
+        console.warn('[gemini] retrying after retryable error:', err.message);
+        try {
+          const result = await attempt(model);
+          resolvedModel = model;
+          return result;
+        } catch (retryErr) {
+          lastError = retryErr;
+          if (isUnknownModel(retryErr)) continue;
+          throw retryErr;
+        }
+      }
+      throw err;
+    }
   }
+
+  const err = new Error(
+    `No usable Gemini model. Tried: ${candidates.join(', ')}. Last error: ${lastError && lastError.message}`
+  );
+  err.code = 'no_model';
+  err.detail = lastError && lastError.message;
+  throw err;
 }
 
-module.exports = { requestEdit, SYSTEM_INSTRUCTION, DEFAULT_MODEL };
+/* ------------------------------------------------------------------ *
+ * Blueprint tracing
+ * ------------------------------------------------------------------ */
+
+const TRACE_INSTRUCTION = `
+You are reading a floorplan image and describing what is on it, so an application
+can rebuild it as a real, editable plan.
+
+## What to return
+
+A structural description — rooms, openings, furniture — NOT drawing coordinates for
+walls, and NOT any kind of scene or JSON model. The application does the geometry:
+it squares your rectangles up, snaps them to a grid, and makes adjoining rooms share
+exact wall lines. Your job is to read the picture correctly.
+
+## Coordinates
+
+Give every coordinate in IMAGE PIXELS, with (0,0) at the TOP-LEFT and y increasing
+DOWNWARD — the picture's own coordinate system, exactly as you see it. Do not try to
+convert to metres, and do not flip anything; the application handles that.
+
+## Rooms
+
+- Use shape "rect" whenever a room is rectangular. It traces far more reliably than a
+  polygon. Only use "polygon" for genuinely L-shaped or angled rooms.
+- Make adjoining rooms actually adjoin: if two rooms share a wall, the edge of one
+  should be at the same pixel coordinate as the edge of the other. Do not leave gaps.
+- Use the room labels printed on the drawing when there are any ("MASTER BEDROOM",
+  "Kitchen"). Otherwise name them by evident function.
+
+## Scale — this is the part that matters most
+
+Getting scale wrong produces a plan that is proportionally perfect and completely the
+wrong size, so be careful and be honest:
+
+- If the drawing has dimension strings (e.g. "3600", "12'-6\\"", "4.2m"), pick one you
+  can locate precisely, give the two pixel endpoints of what it measures, and its real
+  length in centimetres. Set source to "dimension-annotation".
+- If there is a scale bar, use that and set source to "scale-bar".
+- If there is neither, set source to "none" and do NOT invent a number. The application
+  will ask the user how wide the plan is. A guessed scale is worse than no scale.
+
+## Openings and furniture
+
+Describe doors and windows by which room they open into and which wall of that room —
+north is UP in the finished plan, which is the TOP of the image. Offset is 0 to 1 along
+that wall, measured west-to-east or south-to-north.
+
+Only use furniture and opening types from the catalog list you are given. If you can see
+something with no matching type, leave it out rather than substituting something wrong.
+
+## Be honest about what you are looking at
+
+Set confidence to "low" and say so in message if the image is a photograph, a perspective
+rendering, a rough sketch, or anything you had to guess at. If it is not a floorplan at
+all, return no rooms and say that plainly.
+`.trim();
+
+async function callTraceOnce({ image, catalog, hint, imageWidth, imageHeight, signal, model }) {
+  const ai = await getClient();
+
+  const parts = [
+    { text: 'CATALOG (the only types that exist):\n' + JSON.stringify(catalog || {}) },
+    { text: `The image is ${imageWidth} x ${imageHeight} pixels. Use that pixel space.` },
+    { inlineData: { mimeType: image.mimeType, data: image.data } }
+  ];
+  if (hint) parts.push({ text: 'The user adds: ' + hint });
+
+  const response = await ai.models.generateContent({
+    model,
+    contents: [{ role: 'user', parts }],
+    config: {
+      systemInstruction: TRACE_INSTRUCTION,
+      responseMimeType: 'application/json',
+      responseSchema: TRACE_SCHEMA,
+      temperature: 0.1,
+      abortSignal: signal
+    }
+  });
+
+  const text = typeof response.text === 'string' ? response.text : String(response.text || '');
+  if (!text.trim()) {
+    const err = new Error('Model returned an empty response');
+    err.code = 'empty_response';
+    throw err;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    const err = new Error('Model returned malformed JSON');
+    err.code = 'bad_json';
+    err.raw = text.slice(0, 500);
+    throw err;
+  }
+
+  return {
+    description: parsed,
+    model,
+    usage: response.usageMetadata
+      ? { in: response.usageMetadata.promptTokenCount, out: response.usageMetadata.candidatesTokenCount }
+      : undefined
+  };
+}
+
+/** Read a floorplan image. Resolves to { description, model, usage }. */
+async function requestTrace({ image, catalog, hint, imageWidth, imageHeight }) {
+  // Vision over a detailed drawing is slower than a text turn.
+  const timeoutMs = Number(process.env.AI_TIMEOUT_MS || DEFAULT_TIMEOUT_MS) * 2;
+
+  const attempt = async model => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await callTraceOnce({
+        image, catalog, hint, imageWidth, imageHeight, signal: controller.signal, model
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const candidates = modelCandidates();
+  let lastError;
+
+  for (const model of candidates) {
+    try {
+      const result = await attempt(model);
+      resolvedModel = model;
+      return result;
+    } catch (err) {
+      lastError = err;
+      if (isUnknownModel(err)) continue;
+      if (isRetryable(err)) {
+        console.warn('[gemini] retrying trace after retryable error:', err.message);
+        try {
+          const result = await attempt(model);
+          resolvedModel = model;
+          return result;
+        } catch (retryErr) {
+          lastError = retryErr;
+          if (isUnknownModel(retryErr)) continue;
+          throw retryErr;
+        }
+      }
+      throw err;
+    }
+  }
+
+  const err = new Error(
+    `No usable Gemini model. Tried: ${candidates.join(', ')}. Last error: ${lastError && lastError.message}`
+  );
+  err.code = 'no_model';
+  err.detail = lastError && lastError.message;
+  throw err;
+}
+
+module.exports = { requestEdit, requestTrace, SYSTEM_INSTRUCTION, TRACE_INSTRUCTION, DEFAULT_MODEL };
