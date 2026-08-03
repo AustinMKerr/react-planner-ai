@@ -6,7 +6,7 @@ import { validateOps } from '../shared/validate-ops';
 import { RESPONSE_SCHEMA, OP, MAX_OPS, expandOp } from '../shared/ops-schema';
 import {
   singleRoom, twoRoomsDetached, twoRoomsDiagonal, twoRoomsShared,
-  findAreaAt, selectArea, LAYER
+  emptyState, findAreaAt, selectArea, LAYER
 } from './fixtures/scenes';
 
 /*
@@ -242,6 +242,63 @@ test('resolves "selected" and rejects it when nothing is selected', () => {
     validateOps([{ op: 'move_room', target: 'selected', by: { dx: 1, dy: 1 } }], withSelection).ok,
     true
   );
+});
+
+test('"viewport" is a usable anchor, so an empty plan can be built on', () => {
+  // The system instruction tells the model to place new geometry inside the
+  // viewport. It has to be able to SAY that — this was rejected in production
+  // as an unknown id, which silently threw away every op on an empty plan.
+  const state = emptyState();
+  const digest = buildDigest(state, { layerID: LAYER });
+  digest.viewport = { minX: 0, maxX: 800, minY: 1200, maxY: 2000 };
+
+  const ops = [{
+    op: 'create_room',
+    rect: { x: 100, y: 1300, width: 400, height: 300 },
+    name: 'Studio'
+  }, {
+    op: 'add_item',
+    elementType: 'sofa',
+    anchor: { ref: 'viewport', place: 'center' }
+  }];
+
+  assert.strictEqual(validateOps(ops, digest).ok, true,
+    JSON.stringify(validateOps(ops, digest).errors));
+
+  const r = applyOps(state, ops, { layerID: LAYER, digest });
+  assert.strictEqual(r.ok, true, JSON.stringify(r.results));
+
+  // The sofa must land where the user is looking, not at the canvas origin.
+  const after = buildDigest(r.state, { layerID: LAYER });
+  const sofa = after.items[0];
+  assert.ok(sofa.pos[1] > 1200 && sofa.pos[1] < 2000,
+    `sofa placed inside the viewport (y=${sofa.pos[1]})`);
+});
+
+test('a whole floor of flats fits inside the op cap', () => {
+  // The first thing people ask for is a building, not a nudge. Four units of
+  // seven rooms is 28 create_room ops before a single door, which the original
+  // cap of 25 silently truncated.
+  assert.ok(MAX_OPS >= 80, `cap is ${MAX_OPS}, too small for a multi-unit floor`);
+
+  const state = emptyState();
+  const ops = [];
+  for (let unit = 0; unit < 4; unit++) {
+    const ox = (unit % 2) * 1200;
+    const oy = Math.floor(unit / 2) * 1000;
+    for (let room = 0; room < 7; room++) {
+      ops.push({
+        op: 'create_room',
+        rect: { x: ox + (room % 4) * 280, y: oy + Math.floor(room / 4) * 400, width: 260, height: 380 },
+        name: `Unit ${unit + 1} room ${room + 1}`
+      });
+    }
+  }
+  assert.strictEqual(ops.length, 28);
+
+  const r = applyOps(state, ops, { layerID: LAYER });
+  assert.strictEqual(r.ok, true, JSON.stringify(r.results.filter(x => x.status !== 'ok')));
+  assert.strictEqual(buildDigest(r.state, { layerID: LAYER }).rooms.length, 28);
 });
 
 test('resolves a room by name', () => {

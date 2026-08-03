@@ -2,6 +2,7 @@
 
 const { RESPONSE_SCHEMA, MAX_OPS, expandOps } = require('../shared/ops-schema');
 const { TRACE_SCHEMA, expandDescription } = require('../shared/trace-schema');
+const { PROGRAM_SCHEMA } = require('../shared/program-schema');
 
 const DEFAULT_MODEL = 'gemini-2.5-flash';
 const DEFAULT_TIMEOUT_MS = 45000;
@@ -94,6 +95,10 @@ plain language; you translate it into a short list of edit OPERATIONS.
    that does not exist in the catalog, say so in \`message\` and return an empty \`ops\` array,
    or offer the closest available type and use that.
 4. Emit at most ${MAX_OPS} operations. Prefer the fewest that accomplish the request.
+   If a request genuinely needs more than that — "lay out a whole floor of flats" — do NOT
+   silently return a fragment. Build a coherent PART of it (say, the shell and two of the
+   four units), and end \`message\` by saying exactly what you did and what remains, inviting
+   the user to say "continue". They can, and you will see your own work in the next digest.
 5. If the request is ambiguous, or refers to something you cannot identify, return
    \`ops: []\` and ask a specific clarifying question in \`message\`. Never guess destructively.
 6. Only the currently selected layer exists for you. There are no layer operations.
@@ -107,7 +112,10 @@ plain language; you translate it into a short list of edit OPERATIONS.
 - \`viewport\` is the region the user is currently looking at. When you create
   something and nothing else fixes its position — an empty plan, or "add a
   bedroom" with no reference point — put it inside \`viewport\`, or it will be
-  created off screen. Never default to placing things near 0,0.
+  created off screen. Never default to placing things near 0,0. You can set
+  \`anchorRef:"viewport"\` to say this directly, or read the numbers from the
+  digest and use explicit coordinates, which is usually better when laying out
+  several rooms that have to line up.
 - \`rotation\` is in degrees, positive is COUNTER-CLOCKWISE, and 0 means the element's
   as-drawn orientation.
 
@@ -127,8 +135,8 @@ Only ever set the fields an operation actually needs; leave the rest out entirel
 
 You decide WHAT the user means. The application computes WHERE.
 
-Prefer an anchor over raw coordinates. \`anchorRef\` is "scene" (the whole floorplan), a room
-id, or "room:<name>". \`anchorPlace\` is a compass point on that reference's bounding box:
+Prefer an anchor over raw coordinates. \`anchorRef\` is "scene" (the whole floorplan),
+"viewport" (what the user is looking at), a room id, or "room:<name>". \`anchorPlace\` is a compass point on that reference's bounding box:
 nw, n, ne, w, center, e, sw, s, se. \`anchorAlign\` is "inside" (default, keeps the thing
 within the reference) or "outside" (centres it on the point). \`anchorMargin\` is a gap in cm.
 
@@ -526,4 +534,143 @@ async function requestTrace({ image, catalog, hint, imageWidth, imageHeight }) {
   throw err;
 }
 
-module.exports = { requestEdit, requestTrace, SYSTEM_INSTRUCTION, TRACE_INSTRUCTION, DEFAULT_MODEL };
+
+/* ------------------------------------------------------------------ *
+ * Floorplan generation
+ * ------------------------------------------------------------------ */
+
+const PROGRAM_INSTRUCTION = `
+You are an architect taking a brief. The user describes a building; you return the PROGRAM
+for one floor of it. A layout engine then draws it.
+
+## What you return, and what you do not
+
+You return counts, sizes and an arrangement — how many units, how many bedrooms and
+bathrooms each has, roughly how big, how they sit on the floor. You do NOT return
+coordinates, rooms, walls or geometry of any kind. The engine places everything, enforcing
+minimum room sizes, wall thicknesses, corridor widths and alignment, so your numbers only
+have to be sensible, not exact.
+
+## Reading the brief
+
+- "four units each occupying their own corner" -> arrangement "corners", one unit type with
+  count 4.
+- "a row of studios" -> arrangement "row".
+- "flats either side of a corridor" -> arrangement "double-loaded".
+- A single home or apartment -> arrangement "single", count 1, and core false.
+
+If the user gives an area per unit, pass it through as areaSqft or areaM2 — whichever unit
+they used. If they say nothing about size, leave it out and a sensible default is applied.
+
+Set core true when there are several units and they need shared access (lifts, stairs); the
+engine puts it at the centre with circulation to each unit.
+
+Set bedroomsAlongOneSide true when the brief groups the bedrooms together — "three beds all
+along one side" — which is also the sensible default for a flat.
+
+## Style
+
+wallThicknessCm, corridorWidthCm, doorType, windowType and floorTexture are the style
+handles. Only use door/window/texture names that appear in the catalog you were given.
+"Modern and minimalist" means thin walls and generous circulation; a traditional or
+institutional brief means thicker walls. Put anything you cannot express in styleNote.
+
+## Be honest
+
+If the brief is too vague to build — no idea how many units, or what they contain — return a
+single unit with your best reading and say plainly in \`message\` what you assumed, so the
+user can correct it in one sentence.
+`.trim();
+
+async function callProgramOnce({ prompt, catalog, signal, model }) {
+  const ai = await getClient();
+
+  const response = await ai.models.generateContent({
+    model,
+    contents: [{
+      role: 'user',
+      parts: [
+        { text: 'CATALOG (the only types that exist):\n' + JSON.stringify(catalog || {}) },
+        { text: 'BRIEF:\n' + prompt }
+      ]
+    }],
+    config: {
+      systemInstruction: PROGRAM_INSTRUCTION,
+      responseMimeType: 'application/json',
+      responseSchema: schemaSupported ? PROGRAM_SCHEMA : undefined,
+      temperature: 0.2,
+      abortSignal: signal
+    }
+  });
+
+  const text = typeof response.text === 'string' ? response.text : String(response.text || '');
+  if (!text.trim()) {
+    const err = new Error('Model returned an empty response');
+    err.code = 'empty_response';
+    throw err;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    const err = new Error('Model returned malformed JSON');
+    err.code = 'bad_json';
+    err.raw = text.slice(0, 500);
+    throw err;
+  }
+
+  return { program: parsed, model, usage: response.usageMetadata };
+}
+
+/** Turn a plain-language brief into a building program. */
+async function requestProgram({ prompt, catalog }) {
+  const timeoutMs = Number(process.env.AI_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
+
+  const attempt = async model => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await callProgramOnce({ prompt, catalog, signal: controller.signal, model });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const candidates = modelCandidates();
+  let lastError;
+
+  for (const model of candidates) {
+    try {
+      const result = await attempt(model);
+      resolvedModel = model;
+      return result;
+    } catch (err) {
+      lastError = err;
+      if (isSchemaTooComplex(err) && schemaSupported) {
+        schemaSupported = false;
+        try {
+          const result = await attempt(model);
+          resolvedModel = model;
+          return result;
+        } catch (retryErr) {
+          lastError = retryErr;
+          if (isUnknownModel(retryErr)) continue;
+          throw retryErr;
+        }
+      }
+      if (isUnknownModel(err)) continue;
+      throw err;
+    }
+  }
+
+  const err = new Error(`No usable Gemini model. Tried: ${candidates.join(', ')}.`);
+  err.code = 'no_model';
+  throw err;
+}
+
+module.exports = {
+  requestEdit, requestTrace, requestProgram,
+  SYSTEM_INSTRUCTION, TRACE_INSTRUCTION, PROGRAM_INSTRUCTION,
+  DEFAULT_MODEL
+};

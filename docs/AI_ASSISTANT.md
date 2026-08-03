@@ -139,3 +139,45 @@ npm run test-ai      # 36 headless tests: digest, validation, ops, undo semantic
 No API key, browser or network needed — fixtures build real plans through the same class
 statics the UI uses, against a stub catalog (the demo catalog can't load in Node because its
 elements `require` images through webpack loaders).
+
+## Generating a floorplan
+
+**Generate a floorplan from this…** takes a brief in the composer — *"four 1500 sqft units,
+one per corner, 3 beds and 2 baths each, central lift core"* — and lays out a whole floor.
+
+Same split as everything else, and for the same reason. The model returns a **program**
+(`shared/program-schema.js`): how many units, how many bedrooms and bathrooms, roughly how
+big, how they are arranged, plus style handles like wall thickness and corridor width. It
+returns no coordinates at all. `src/ai/generate.js` then does the geometry.
+
+A model asked directly for ~110 room rectangles drifts — rooms overlap by a few
+centimetres, corridors pinch to nothing, bedrooms come out 1.4 m wide. Those are precisely
+the failures that make a plan useless, and precisely what a few dozen lines of arithmetic
+prevent.
+
+### Hard parameters
+
+`LIMITS` in `generate.js` is the coherence guarantee. Everything the model asks for is
+clamped into it, so a bad brief yields a smaller or plainer building rather than an
+unbuildable one: wall thickness 10–40 cm, corridors 110–300 cm, units 25–400 m², and a
+minimum size per room type below which a room is dropped with an explanation rather than
+drawn as a sliver.
+
+### Walls once, then names
+
+Rooms are not drawn one at a time. Four walls per room across 29 rooms is ~116 segments,
+most overlapping a neighbour's, and pushing that many colinear lines through
+`createAvoidingIntersections` makes the area detection intermittently lose a room. Instead
+every distinct wall is emitted **once**, merged into maximal runs (~36 segments), and the
+regions they enclose are labelled afterwards with `name_room`.
+
+### A known rough edge
+
+react-planner finds rooms by locating graph cycles over shared vertices. On a grid this
+dense that search occasionally misses one, so a door or window can find no room to attach
+to. It varies between runs and fixing it properly means replacing the cycle detection.
+
+It degrades honestly rather than silently: the batch runs best-effort, every miss is
+reported in the chat, the rooms themselves are unaffected, and the whole floor is still one
+undo step. The tests assert the rooms exactly and allow a couple of openings to miss, with
+that reasoning recorded in `scripts/ai-generate-tests.js`.

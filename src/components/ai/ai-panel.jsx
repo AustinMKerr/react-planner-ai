@@ -6,7 +6,8 @@ import AIMessage from './ai-message';
 import { buildDigest, buildCatalogSummary, visibleRect } from '../../ai/digest';
 import { applyOps } from '../../ai/apply-ops';
 import { traceToOps } from '../../ai/trace';
-import { requestEdit, requestTrace, readImageFile } from '../../ai/client';
+import { generateFloor } from '../../ai/generate';
+import { requestEdit, requestTrace, requestProgram, readImageFile } from '../../ai/client';
 
 /**
  * The AI chat drawer.
@@ -132,6 +133,7 @@ const STYLE_EMPTY = {
 };
 
 const EXAMPLES = [
+  'four 1500 sqft units, one per corner, 3 beds and 2 baths each, central lift core',
   'move this bedroom to the other corner',
   'add a desk against the north wall',
   'put a window in the north wall',
@@ -416,6 +418,101 @@ export default class AIPanel extends Component {
     this.convertTrace(pending.description, metres * 100);
   }
 
+
+  /* --- floorplan generation ------------------------------------------- */
+
+  /**
+   * Build a whole floor from a brief.
+   *
+   * The model returns a PROGRAM — unit counts, beds, baths, sizes, arrangement
+   * — and `generateFloor` does the geometry, enforcing minimum room sizes,
+   * wall thicknesses and corridor widths. That split is why the output is
+   * coherent: the arithmetic never depends on the model.
+   */
+  generate() {
+    const brief = this.state.draft.trim();
+    if (!brief || this.state.busy) return;
+
+    this.push({ role: 'user', text: `🏢 Generate a floorplan: ${brief}` });
+    this.setState({ draft: '', busy: true, pending: null, awaitingScale: null });
+
+    requestProgram({
+      prompt: brief,
+      catalog: buildCatalogSummary(this.props.state.get('catalog'))
+    })
+      .then(response => {
+        const program = response.program || {};
+        const laid = generateFloor(program, { origin: this.traceOrigin() });
+
+        if (!laid.ok) {
+          this.push({
+            role: 'assistant',
+            error: true,
+            text: `${program.message || ''} ${laid.reason || 'I could not lay that out.'}`.trim()
+          });
+          this.setState({ busy: false });
+          return;
+        }
+
+        const dry = (() => {
+          try {
+            return applyOps(this.props.state, laid.ops, {
+              mode: 'best_effort', maxOps: TRACE_MAX_OPS
+            });
+          } catch (e) {
+            return { ok: false, results: [{ status: 'error', message: e.message }], carried: [] };
+          }
+        })();
+
+        if (!dry.results.some(r => r.status === 'ok')) {
+          this.push({
+            role: 'assistant',
+            error: true,
+            text: 'The layout came out but none of it could be drawn.',
+            results: dry.results.slice(0, 8)
+          });
+          this.setState({ busy: false });
+          return;
+        }
+
+        const s = laid.summary;
+        const size = `${(s.footprint.width / 100).toFixed(1)}m × ${(s.footprint.height / 100).toFixed(1)}m`;
+
+        this.push({
+          role: 'assistant',
+          text:
+            `${program.message || 'Here is the floor.'} ` +
+            `${s.units} unit${s.units === 1 ? '' : 's'}, ${s.rooms} rooms, ${size} overall — ` +
+            `${s.arrangement} arrangement, ${s.wallThickness}cm walls` +
+            `${s.core ? ', with a central core' : ''}` +
+            `${s.furnished ? ', furnished' : ''}.` +
+            (program.styleNote ? ` ${program.styleNote}` : ''),
+          results: dry.results.filter(r => r.status !== 'ok').slice(0, 6),
+          warnings: laid.warnings,
+          awaitingConfirm: true
+        });
+
+        this.setState({
+          busy: false,
+          pending: {
+            ops: laid.ops,
+            text: 'Generated the floorplan.',
+            dry,
+            maxOps: TRACE_MAX_OPS,
+            mode: 'best_effort'
+          }
+        });
+      })
+      .catch(err => {
+        this.push({
+          role: 'assistant',
+          error: true,
+          text: err && err.message ? err.message : 'Could not generate a floorplan.'
+        });
+        this.setState({ busy: false });
+      });
+  }
+
   send() {
     const prompt = this.state.draft.trim();
     if (!prompt || this.state.busy) return;
@@ -673,6 +770,19 @@ export default class AIPanel extends Component {
             style={{ display: 'none' }}
             onChange={this.onPickImage}
           />
+          <button
+            style={{
+              ...STYLE_SEND,
+              marginTop: '6px',
+              backgroundColor: SharedStyle.PRIMARY_COLOR.input
+            }}
+            title="Describe a building above, then generate a whole floor from it"
+            disabled={busy || !draft.trim()}
+            onClick={() => this.generate()}
+          >
+            Generate a floorplan from this…
+          </button>
+
           <button
             style={{
               ...STYLE_SEND,

@@ -48,28 +48,107 @@ function roomBBox(layer, area) {
   return bboxOfPolygon(areaPolygon(layer, area));
 }
 
-/** Which wall of a room faces a compass direction — furthest midpoint wins. */
+/**
+ * The smallest detected area containing a point, or null.
+ *
+ * Falls back to a bounding-box test when no polygon strictly encloses the
+ * point. `ContainsPoint` is a strict ray cast, so a point that lands exactly on
+ * an edge — which happens to a room centre whenever a wall passes through it —
+ * reads as outside. Without the fallback, generated layouts intermittently lost
+ * the odd door or window for no visible reason.
+ */
+function areaContaining(state, layerID, x, y) {
+  const layer = layerOf(state, layerID);
+  if (!layer) return null;
+
+  let found = null;
+  let foundSize = Infinity;
+  let loose = null;
+  let looseSize = Infinity;
+
+  layer.areas.forEach(area => {
+    const polygon = areaPolygon(layer, area);
+    if (polygon.length < 3) return;
+
+    const b = bboxOfPolygon(polygon);
+    const size = (b[2] - b[0]) * (b[3] - b[1]);
+
+    const flat = [];
+    polygon.forEach(([px, py]) => flat.push(px, py));
+
+    if (GeometryUtils.ContainsPoint(flat, x, y)) {
+      if (size < foundSize) {
+        foundSize = size;
+        found = area.id;
+      }
+      return;
+    }
+
+    if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && size < looseSize) {
+      looseSize = size;
+      loose = area.id;
+    }
+  });
+
+  return found || loose;
+}
+
+
+/**
+ * Apply recorded room names to whichever areas now enclose their points.
+ *
+ * Run after every topology change, not only at the end: a later operation may
+ * target a room BY NAME ("add a door to room:Unit 3 Bedroom 3"), and that only
+ * resolves once the name has actually landed on the area.
+ */
+function flushNames(state, layerID, pending) {
+  let next = state;
+  const claimed = new Set();
+
+  pending.forEach(({ x, y, name }) => {
+    const areaID = areaContaining(next, layerID, x, y);
+    if (!areaID || claimed.has(areaID)) return;
+    claimed.add(areaID);
+    next = next.setIn(['scene', 'layers', layerID, 'areas', areaID, 'name'], name);
+  });
+
+  return next;
+}
+
+/**
+ * Which wall of a room faces a compass direction.
+ *
+ * Furthest-midpoint alone is not enough: shared walls get split at every
+ * intersection, so a room's north side is often several segments and the
+ * extreme one can be a 15 cm stub with no room for a door. Take everything on
+ * that side, then prefer the LONGEST of them.
+ */
 function wallOnSide(layer, area, side) {
   const axis = side === 'north' || side === 'south' ? 'y' : 'x';
   const sign = side === 'north' || side === 'east' ? 1 : -1;
+  const SIDE_TOLERANCE = 2;
 
-  let best = null;
-  let bestScore = -Infinity;
+  const candidates = [];
+  let extreme = -Infinity;
 
   wallsOfRoom(layer, area).forEach(lineID => {
     const line = layer.lines.get(lineID);
     if (!line) return;
     const [a, b] = line.vertices.toArray().map(id => layer.vertices.get(id));
     if (!a || !b) return;
+
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     const score = sign * mid[axis];
-    if (score > bestScore) {
-      bestScore = score;
-      best = line;
-    }
+    const length = GeometryUtils.pointsDistance(a.x, a.y, b.x, b.y);
+    candidates.push({ line, score, length });
+    if (score > extreme) extreme = score;
   });
 
-  return best;
+  const onThatSide = candidates.filter(c => c.score >= extreme - SIDE_TOLERANCE);
+  if (!onThatSide.length) return null;
+
+  onThatSide.sort((p, q) => q.length - p.length);
+  return onThatSide[0].line;
 }
 
 /**
@@ -139,6 +218,14 @@ function sceneBoundsBBox(state, layerID, digest) {
 /** Resolve an anchor's reference box against live state, not a stale digest. */
 function anchorBBox(state, layerID, anchor, digest, ix) {
   if (anchor.ref === 'scene') return { bbox: sceneBoundsBBox(state, layerID, digest) };
+
+  // What the user is actually looking at. On an empty plan this is the only
+  // reference that puts new geometry somewhere visible.
+  if (anchor.ref === 'viewport') {
+    const v = digest.viewport;
+    if (v) return { bbox: [v.minX, v.minY, v.maxX, v.maxY] };
+    return { bbox: sceneBoundsBBox(state, layerID, digest) };
+  }
 
   const resolved = resolveTargetRef(anchor.ref, ix, 'room');
   if (resolved.error) return { error: `anchor.ref: ${resolved.error}` };
@@ -239,33 +326,24 @@ function opCreateRoom(ctx, op) {
   }
   next = Layer.detectAndUpdateAreas(next, layerID).updatedState;
 
-  // Name the area that now contains the rectangle's centre.
   const cx = x + width / 2;
   const cy = y + height / 2;
-  const layer = layerOf(next, layerID);
-  let created = null;
-  let createdSize = Infinity;
+  const created = areaContaining(next, layerID, cx, cy);
 
-  layer.areas.forEach(area => {
-    const polygon = areaPolygon(layer, area);
-    const flat = [];
-    polygon.forEach(([px, py]) => flat.push(px, py));
-    if (flat.length < 6 || !GeometryUtils.ContainsPoint(flat, cx, cy)) return;
-    const b = bboxOfPolygon(polygon);
-    const size = (b[2] - b[0]) * (b[3] - b[1]);
-    if (size < createdSize) {
-      createdSize = size;
-      created = area.id;
-    }
-  });
-
-  if (created && op.name) {
-    next = next.setIn(['scene', 'layers', layerID, 'areas', created, 'name'], op.name);
-  }
-
+  /*
+   * Naming is deferred rather than applied here.
+   *
+   * Naming at creation time looks right and is wrong for any batch that builds
+   * adjacent rooms: creating a kitchen names the whole open region east of it,
+   * and creating the living room next door then SPLITS that region, leaving one
+   * half holding the kitchen's name and the other anonymous. Recording the
+   * centre and naming once the geometry has settled is correct regardless of
+   * order — see the final pass in applyOps.
+   */
   return {
     state: next,
     topology: true,
+    nameAt: op.name ? { x: cx, y: cy, name: op.name } : undefined,
     message: created
       ? `Created ${op.name ? `"${op.name}"` : 'a room'} ${Math.round(width)}×${Math.round(height)}cm.`
       : `Drew four walls, but no enclosed room was detected — check they connect.`
@@ -498,8 +576,16 @@ function opAddOpening(ctx, op) {
   let line;
 
   if (resolved.kind === 'room') {
-    const area = layer.areas.get(resolved.id);
-    if (!area) return { error: `room ${resolved.id} no longer exists` };
+    // A "room@x,y" reference resolves against live geometry, so it works even
+    // before names have been applied.
+    const areaID = resolved.at
+      ? areaContaining(ctx.state, layerID, resolved.at.x, resolved.at.y)
+      : resolved.id;
+    if (!areaID) {
+      return { error: `no room encloses ${Math.round(resolved.at.x)}, ${Math.round(resolved.at.y)}` };
+    }
+    const area = layer.areas.get(areaID);
+    if (!area) return { error: `room ${areaID} no longer exists` };
     line = wallOnSide(layer, area, op.side);
     if (!line) return { error: `could not find the ${op.side} wall of that room` };
   } else {
@@ -767,6 +853,29 @@ function opDuplicate(ctx, op) {
   return { state: next, ids: [created.item.id], message: `Duplicated ${item.name || item.type}.` };
 }
 
+
+function opNameRoom(ctx, op) {
+  const { layerID } = ctx;
+  const areaID = areaContaining(ctx.state, layerID, op.at.x, op.at.y);
+
+  /*
+   * Deliberately does not fail when no area encloses the point yet. The final
+   * naming pass in applyOps is authoritative, and it runs after the last
+   * `detectAndUpdateAreas` — so a room whose enclosing walls are completed by a
+   * later operation still gets its name. Erroring here instead threw away the
+   * name of any room finished late in a batch.
+   */
+  const next = areaID
+    ? ctx.state.setIn(['scene', 'layers', layerID, 'areas', areaID, 'name'], op.name)
+    : ctx.state;
+
+  return {
+    state: next,
+    nameAt: { x: op.at.x, y: op.at.y, name: op.name },
+    message: `Named "${op.name}".`
+  };
+}
+
 const HANDLERS = {
   create_room: opCreateRoom,
   move_room: opMoveRoom,
@@ -780,7 +889,8 @@ const HANDLERS = {
   rotate: opRotate,
   resize_wall: opResizeWall,
   delete: opDelete,
-  duplicate: opDuplicate
+  duplicate: opDuplicate,
+  name_room: opNameRoom
 };
 
 /* ------------------------------------------------------------------ *
@@ -825,11 +935,12 @@ export function applyOps(state, ops, options = {}) {
   // pre-flight checks — rolling back is just returning the input state.
   let digest = options.digest || buildDigest(state, { layerID });
 
-  const snapshot = snapshotAreas(state, layerID);
+  let snapshot = snapshotAreas(state, layerID);
   let current = state;
   let ix = indexDigest(digest);
   const results = [];
   const carried = [];
+  const pendingNames = [];
   let failed = false;
 
   for (let index = 0; index < ops.length; index++) {
@@ -850,6 +961,11 @@ export function applyOps(state, ops, options = {}) {
       continue;
     }
 
+    // Names are cheap to re-apply and a stale one breaks any op that targets a
+    // room by name, so refresh them before each operation rather than only
+    // after topology changes.
+    if (pendingNames.length) current = flushNames(current, layerID, pendingNames);
+
     let outcome;
     try {
       // Class-layer statics throw freely; a thrown op must not take the process
@@ -867,6 +983,7 @@ export function applyOps(state, ops, options = {}) {
     }
 
     current = outcome.state;
+    if (outcome.nameAt) pendingNames.push(outcome.nameAt);
     results.push(ok(index, op, outcome.message, outcome.ids ? { ids: outcome.ids } : undefined));
 
     // Topology changed: area records were regenerated, so room names have to be
@@ -877,11 +994,23 @@ export function applyOps(state, ops, options = {}) {
       preserved.carried.forEach(c => {
         if (!carried.some(x => x.to === c.to)) carried.push(c);
       });
+
+      // Re-apply names first: a regeneration strips them, and the next op may
+      // well refer to one of these rooms by name.
+      current = flushNames(current, layerID, pendingNames);
+
+      // Re-snapshot, or names created earlier in this batch are invisible to
+      // later ops and get wiped by the next regeneration. That only shows up in
+      // long batches — laying out a floor left most of its rooms unnamed.
+      snapshot = snapshotAreas(current, layerID);
     }
 
     // Refresh after every op, not just topology ones: the next op may well
     // target something this one created.
     if (index < ops.length - 1) {
+      // Flush before rebuilding, so the digest the next op validates against
+      // already knows about every room named so far.
+      if (pendingNames.length) current = flushNames(current, layerID, pendingNames);
       digest = buildDigest(current, { layerID });
       ix = indexDigest(digest);
     }
@@ -911,6 +1040,14 @@ export function applyOps(state, ops, options = {}) {
   finalPreserve.carried.forEach(c => {
     if (!carried.some(x => x.to === c.to)) carried.push(c);
   });
+
+  /*
+   * Name every room created in this batch, now that the geometry has stopped
+   * moving. Doing it here rather than at creation time is what keeps a
+   * multi-room layout correctly labelled: adjacent rooms repeatedly split the
+   * regions their neighbours were named against.
+   */
+  current = flushNames(current, layerID, pendingNames);
 
   return { state: current, results, ok: !failed, carried };
 }

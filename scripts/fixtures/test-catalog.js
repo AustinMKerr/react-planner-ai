@@ -62,6 +62,20 @@ export function createTestCatalog() {
     height: lengthProp('height', 80)
   }, ['furnishings']));
 
+  // The residential types the floorplan generator furnishes with. Sizes match
+  // demo/src/catalog/items so placement maths is exercised for real.
+  [
+    ['bed', 100, 200], ['double bed', 160, 200], ['nightstand', 45, 40],
+    ['dresser', 120, 50], ['toilet', 40, 65], ['shower', 90, 90],
+    ['bathtub', 170, 75], ['kitchen', 80, 100], ['sink', 50, 40], ['tv', 49, 18]
+  ].forEach(([name, w, d]) => {
+    catalog.registerElement(element(name, 'items', {
+      width: lengthProp('width', w),
+      depth: lengthProp('depth', d),
+      height: lengthProp('height', 80)
+    }, ['furnishings']));
+  });
+
   return catalog;
 }
 

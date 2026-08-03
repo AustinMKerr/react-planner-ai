@@ -41,7 +41,11 @@ const OP_NAMES = [
   'rotate',
   'resize_wall',
   'delete',
-  'duplicate'
+  'duplicate',
+  // Names whatever room encloses a point. Needed because a generated layout
+  // draws shared walls once and then labels the regions they enclose, rather
+  // than drawing each room separately.
+  'name_room'
 ];
 
 const PLACES = ['nw', 'n', 'ne', 'w', 'center', 'e', 'sw', 's', 'se'];
@@ -49,7 +53,20 @@ const SIDES = ['north', 'south', 'east', 'west'];
 const MOVE_ROOM_MODES = ['auto', 'walls', 'items'];
 const APPLY_MODES = ['atomic', 'best_effort'];
 
-const MAX_OPS = 25;
+/*
+ * How many operations one request may carry.
+ *
+ * This is NOT the "don't regenerate the plan" guarantee — that comes from the
+ * output format (no field can hold a scene, a layer, or a vertex list) and from
+ * validating every operation individually. The cap is a blast radius limit.
+ *
+ * It started at 25, which turned out to be too tight for the thing people
+ * actually ask for first: "give me a floor with four units" is ~28 rooms before
+ * a single door or bed, so a request like that came back as a fraction of a
+ * building with no explanation. 90 covers a realistic floor; anything larger is
+ * meant to be built across turns, which the system instruction asks for.
+ */
+const MAX_OPS = 90;
 
 const num = { type: 'number' };
 const str = { type: 'string' };

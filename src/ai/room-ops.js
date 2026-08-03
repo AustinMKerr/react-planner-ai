@@ -213,7 +213,12 @@ export function preserveAreaIdentity(state, layerID, snapshot) {
   const survivingIds = new Set();
   layer.areas.forEach(area => survivingIds.add(area.id));
 
-  const orphans = snapshot.filter(s => !survivingIds.has(s.id) && (s.name || !s.properties.isEmpty()));
+  // 'Area' is the catalog's default name, not something a user chose — carrying
+  // it across is meaningless and reporting each one buries the real messages.
+  const meaningful = name => Boolean(name) && name !== 'Area';
+  const orphans = snapshot.filter(
+    s => !survivingIds.has(s.id) && (meaningful(s.name) || !s.properties.isEmpty())
+  );
   if (!orphans.length) return { updatedState: state, carried };
 
   const snapshotIds = new Set(snapshot.map(s => s.id));
@@ -262,7 +267,7 @@ export function preserveAreaIdentity(state, layerID, snapshot) {
     usedOrphans.add(orphan.id);
     usedCandidates.add(candidate.id);
 
-    if (orphan.name) {
+    if (meaningful(orphan.name)) {
       next = next.setIn(['scene', 'layers', layerID, 'areas', candidate.id, 'name'], orphan.name);
     }
     if (!orphan.properties.isEmpty()) {
@@ -270,7 +275,7 @@ export function preserveAreaIdentity(state, layerID, snapshot) {
         ['scene', 'layers', layerID, 'areas', candidate.id, 'properties'], orphan.properties
       );
     }
-    if (orphan.name) carried.push({ name: orphan.name, from: orphan.id, to: candidate.id });
+    if (meaningful(orphan.name)) carried.push({ name: orphan.name, from: orphan.id, to: candidate.id });
   });
 
   return { updatedState: next, carried };
