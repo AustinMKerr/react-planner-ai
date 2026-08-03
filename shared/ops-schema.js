@@ -7,11 +7,25 @@
  * babel-compiled ESM. CommonJS is the one dialect both can consume directly,
  * so the schema and the validator have exactly one definition.
  *
- * SHAPE NOTE: ops are modelled as ONE flat object with an `op` enum and every
+ * SHAPE NOTE 1: ops are modelled as ONE flat object with an `op` enum and every
  * other field optional, rather than a discriminated union of per-op shapes.
  * Structured-output schemas across model versions have had patchy support for
  * `oneOf`/`anyOf`, and a flat object costs nothing since `validate-ops.js`
- * enforces the per-op required fields far more precisely than a schema could.
+ * enforces the per-op contract far more precisely than a schema could.
+ *
+ * SHAPE NOTE 2 — why this schema is so terse: Gemini compiles a responseSchema
+ * into a constrained decoder, and rejects anything that "produces a constraint
+ * that has too many states for serving". Long `description` strings, deeply
+ * nested objects and array length limits all inflate that state count, and an
+ * earlier, chattier version of this file failed every request with
+ * INVALID_ARGUMENT. So:
+ *
+ *   - no `description` fields (all that guidance lives in the system
+ *     instruction, where it costs nothing structurally)
+ *   - no `maxItems` on the ops array
+ *   - coordinates are flat scalars (atX/atY) rather than nested {x, y} objects
+ *
+ * Keep it that way. Field documentation belongs in server/gemini.js.
  */
 
 const OP_NAMES = [
@@ -37,142 +51,58 @@ const APPLY_MODES = ['atomic', 'best_effort'];
 
 const MAX_OPS = 25;
 
-const POINT = {
-  type: 'object',
-  description: 'A point in plan coordinates (cm). +x is east, +y is NORTH.',
-  properties: {
-    x: { type: 'number' },
-    y: { type: 'number' }
-  },
-  required: ['x', 'y']
-};
-
-const DELTA = {
-  type: 'object',
-  description: 'A translation in cm. +dx moves east, +dy moves NORTH.',
-  properties: {
-    dx: { type: 'number' },
-    dy: { type: 'number' }
-  },
-  required: ['dx', 'dy']
-};
-
-const RECT = {
-  type: 'object',
-  description: 'Axis-aligned rectangle. x,y is the SOUTH-WEST (minimum) corner.',
-  properties: {
-    x: { type: 'number' },
-    y: { type: 'number' },
-    width: { type: 'number' },
-    height: { type: 'number' }
-  },
-  required: ['x', 'y', 'width', 'height']
-};
-
-const ANCHOR = {
-  type: 'object',
-  description:
-    'A named position relative to something, resolved to exact coordinates by the ' +
-    'client. Prefer this over computing raw coordinates yourself.',
-  propertyOrdering: ['ref', 'place', 'margin', 'align'],
-  properties: {
-    ref: {
-      type: 'string',
-      description: '"scene" for the whole floorplan, or a room id, or "room:<name>".'
-    },
-    place: {
-      type: 'string',
-      enum: PLACES,
-      description: 'Compass position on the reference bounding box. n = north = top.'
-    },
-    margin: {
-      type: 'number',
-      description: 'Optional gap in cm to leave against the reference edge. Default 20.'
-    },
-    align: {
-      type: 'string',
-      enum: ['inside', 'outside'],
-      description:
-        'inside (default): the moved thing keeps itself within the reference. ' +
-        'outside: centre it on the anchor point.'
-    }
-  },
-  required: ['ref', 'place']
-};
+const num = { type: 'number' };
+const str = { type: 'string' };
 
 const OP = {
   type: 'object',
-  description: 'A single edit operation applied to the existing floorplan.',
   propertyOrdering: [
     'op', 'target', 'targets', 'elementType', 'name',
-    'at', 'by', 'anchor', 'rect', 'a', 'b',
+    'atX', 'atY', 'dx', 'dy',
+    'anchorRef', 'anchorPlace', 'anchorMargin', 'anchorAlign',
+    'rectX', 'rectY', 'rectW', 'rectH',
+    'ax', 'ay', 'bx', 'by',
     'side', 'offset', 'distance', 'rotation',
-    'width', 'height', 'mode', 'property', 'value', 'note'
+    'width', 'height', 'mode', 'property', 'value'
   ],
   properties: {
     op: { type: 'string', enum: OP_NAMES },
 
-    target: {
-      type: 'string',
-      description:
-        'What to act on: an id copied from the scene digest, the literal "selected", ' +
-        'or "room:<name>". Never invent an id.'
-    },
-    targets: {
-      type: 'array',
-      description: 'Several ids, when one operation applies to a set.',
-      items: { type: 'string' }
-    },
+    target: str,
+    targets: { type: 'array', items: str },
+    elementType: str,
+    name: str,
 
-    elementType: {
-      type: 'string',
-      description:
-        'A catalog type, e.g. "wall", "door", "window", "sofa". Only types listed in ' +
-        'the digest catalog exist; never invent one.'
-    },
-    name: { type: 'string', description: 'A human name, e.g. a room name.' },
+    atX: num,
+    atY: num,
+    dx: num,
+    dy: num,
 
-    at: POINT,
-    by: DELTA,
-    anchor: ANCHOR,
-    rect: RECT,
-    a: POINT,
-    b: POINT,
+    anchorRef: str,
+    anchorPlace: { type: 'string', enum: PLACES },
+    anchorMargin: num,
+    anchorAlign: { type: 'string', enum: ['inside', 'outside'] },
 
-    side: {
-      type: 'string',
-      enum: SIDES,
-      description: 'Which wall of a room to act on.'
-    },
-    offset: {
-      type: 'number',
-      description: 'Position along a wall, 0..1 from its first endpoint.'
-    },
-    distance: {
-      type: 'number',
-      description: 'A length in cm; meaning depends on the op.'
-    },
-    rotation: {
-      type: 'number',
-      description:
-        'Degrees. Absolute by default; positive is counter-clockwise; 0 is the ' +
-        "element's as-drawn orientation. Set property:\"relative\" to rotate BY this much."
-    },
-    width: { type: 'number', description: 'Width in cm (wall thickness for walls).' },
-    height: { type: 'number', description: 'Depth/height in cm.' },
+    rectX: num,
+    rectY: num,
+    rectW: num,
+    rectH: num,
 
-    mode: {
-      type: 'string',
-      enum: MOVE_ROOM_MODES,
-      description:
-        'move_room only. auto (default): move walls when the room stands alone, ' +
-        'otherwise move only its furniture. walls: always move the walls. items: ' +
-        'move only the furniture.'
-    },
+    ax: num,
+    ay: num,
+    bx: num,
+    by: num,
 
-    property: { type: 'string', description: 'Property name for update_room, or "relative" for rotate.' },
-    value: { type: 'string', description: 'Property value, or "withItems" for delete_room.' },
-    note: { type: 'string', description: 'At most 12 words explaining this op. For debugging.' }
+    side: { type: 'string', enum: SIDES },
+    offset: num,
+    distance: num,
+    rotation: num,
+    width: num,
+    height: num,
+
+    mode: { type: 'string', enum: MOVE_ROOM_MODES },
+    property: str,
+    value: str
   },
   required: ['op']
 };
@@ -186,21 +116,58 @@ const RESPONSE_SCHEMA = {
   type: 'object',
   propertyOrdering: ['message', 'ops'],
   properties: {
-    message: {
-      type: 'string',
-      description:
-        'One or two sentences addressed to the user, in their language. If the ' +
-        'request is ambiguous or impossible, explain here and return an empty ops array.'
-    },
-    ops: {
-      type: 'array',
-      description: 'The edits to apply. Empty when answering a question or asking for clarification.',
-      items: OP,
-      maxItems: MAX_OPS
-    }
+    message: str,
+    ops: { type: 'array', items: OP }
   },
   required: ['message', 'ops']
 };
+
+/**
+ * Expand the flat wire format into the nested shape the validator and apply
+ * engine work with.
+ *
+ * The flattening exists purely to keep Gemini's decoder happy; everything
+ * downstream is easier to read and test with real point/rect objects, so the
+ * translation happens here at the boundary, once.
+ */
+function expandOp(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  const op = {};
+
+  // Carry across anything that is already in final form.
+  ['op', 'target', 'targets', 'elementType', 'name', 'side', 'offset',
+    'distance', 'rotation', 'width', 'height', 'mode', 'property', 'value', 'note']
+    .forEach(key => {
+      if (raw[key] !== undefined) op[key] = raw[key];
+    });
+
+  const has = (...keys) => keys.some(k => typeof raw[k] === 'number');
+
+  if (has('atX', 'atY')) op.at = { x: raw.atX, y: raw.atY };
+  if (has('dx', 'dy')) op.by = { dx: raw.dx || 0, dy: raw.dy || 0 };
+  if (has('ax', 'ay')) op.a = { x: raw.ax, y: raw.ay };
+  if (has('bx', 'by')) op.b = { x: raw.bx, y: raw.by };
+
+  if (has('rectX', 'rectY', 'rectW', 'rectH')) {
+    op.rect = { x: raw.rectX, y: raw.rectY, width: raw.rectW, height: raw.rectH };
+  }
+
+  if (typeof raw.anchorRef === 'string' && typeof raw.anchorPlace === 'string') {
+    op.anchor = { ref: raw.anchorRef, place: raw.anchorPlace };
+    if (typeof raw.anchorMargin === 'number') op.anchor.margin = raw.anchorMargin;
+    if (typeof raw.anchorAlign === 'string') op.anchor.align = raw.anchorAlign;
+  }
+
+  // Already-nested input passes through untouched, so callers that build ops
+  // directly (the blueprint tracer, the tests) need no translation.
+  ['at', 'by', 'a', 'b', 'rect', 'anchor'].forEach(key => {
+    if (raw[key] !== undefined && op[key] === undefined) op[key] = raw[key];
+  });
+
+  return op;
+}
+
+const expandOps = ops => (Array.isArray(ops) ? ops.map(expandOp) : ops);
 
 module.exports = {
   OP_NAMES,
@@ -210,5 +177,7 @@ module.exports = {
   APPLY_MODES,
   MAX_OPS,
   OP,
-  RESPONSE_SCHEMA
+  RESPONSE_SCHEMA,
+  expandOp,
+  expandOps
 };

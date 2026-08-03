@@ -1,7 +1,7 @@
 'use strict';
 
-const { RESPONSE_SCHEMA, MAX_OPS } = require('../shared/ops-schema');
-const { TRACE_SCHEMA } = require('../shared/trace-schema');
+const { RESPONSE_SCHEMA, MAX_OPS, expandOps } = require('../shared/ops-schema');
+const { TRACE_SCHEMA, expandDescription } = require('../shared/trace-schema');
 
 const DEFAULT_MODEL = 'gemini-2.5-flash';
 const DEFAULT_TIMEOUT_MS = 45000;
@@ -38,6 +38,24 @@ function isUnknownModel(err) {
   if (status === 404) return true;
   return /not found|not supported|does not exist|unsupported model|invalid model/i.test(message);
 }
+
+/*
+ * Gemini compiles a responseSchema into a constrained decoder and refuses
+ * anything with "too many states for serving". The schemas here are kept terse
+ * for exactly that reason, but the limit is not documented as a fixed number
+ * and varies by model, so treat a rejection as recoverable: retry in plain JSON
+ * mode with no schema at all.
+ *
+ * That is safe because the schema was never the thing keeping bad output out —
+ * `validate-ops.js` is. It runs on every operation regardless, on both the
+ * server and the client, and rejects anything outside the vocabulary.
+ */
+function isSchemaTooComplex(err) {
+  const message = String((err && err.message) || '');
+  return /too many states|constraint that has too many|schema is too complex/i.test(message);
+}
+
+let schemaSupported = true;
 
 let clientPromise = null;
 
@@ -93,21 +111,34 @@ plain language; you translate it into a short list of edit OPERATIONS.
 - \`rotation\` is in degrees, positive is COUNTER-CLOCKWISE, and 0 means the element's
   as-drawn orientation.
 
+## Field format
+
+Every coordinate is a FLAT numeric field, never a nested object:
+
+- a position is \`atX\`, \`atY\`
+- a movement is \`dx\`, \`dy\`
+- a rectangle is \`rectX\`, \`rectY\` (its SOUTH-WEST corner) plus \`rectW\`, \`rectH\`
+- a wall's endpoints are \`ax\`, \`ay\` and \`bx\`, \`by\`
+- an anchor is \`anchorRef\`, \`anchorPlace\`, and optionally \`anchorMargin\`, \`anchorAlign\`
+
+Only ever set the fields an operation actually needs; leave the rest out entirely.
+
 ## Let the application do the arithmetic
 
 You decide WHAT the user means. The application computes WHERE.
 
-Prefer \`anchor: { ref, place, margin, align }\` over raw coordinates. \`ref\` is "scene"
-(the whole floorplan), a room id, or "room:<name>". \`place\` is a compass point on that
-reference's bounding box: nw, n, ne, w, center, e, sw, s, se.
+Prefer an anchor over raw coordinates. \`anchorRef\` is "scene" (the whole floorplan), a room
+id, or "room:<name>". \`anchorPlace\` is a compass point on that reference's bounding box:
+nw, n, ne, w, center, e, sw, s, se. \`anchorAlign\` is "inside" (default, keeps the thing
+within the reference) or "outside" (centres it on the point). \`anchorMargin\` is a gap in cm.
 
 - "move the bedroom to the other corner" — look at where the bedroom currently sits inside
   \`bounds\`, pick the opposite corner, and emit
-  \`{op:"move_room", target:"<bedroom id>", anchor:{ref:"scene", place:"sw"}}\`.
+  \`{"op":"move_room","target":"<bedroom id>","anchorRef":"scene","anchorPlace":"sw"}\`.
 - "put a desk against the north wall of the office" — emit
-  \`{op:"add_item", elementType:"desk", anchor:{ref:"<office id>", place:"n", align:"inside"}}\`.
-- Use \`at\` only when the user gives an explicit absolute position, and \`by\` only when they
-  give an explicit distance ("move the sofa 50cm left" -> \`by:{dx:-50, dy:0}\`).
+  \`{"op":"add_item","elementType":"desk","anchorRef":"<office id>","anchorPlace":"n"}\`.
+- Use \`atX\`/\`atY\` only for an explicit absolute position, and \`dx\`/\`dy\` only for an
+  explicit distance ("move the sofa 50cm left" -> \`{"dx":-50,"dy":0}\`).
 
 ## Referring to things
 
@@ -117,38 +148,39 @@ You may also use "room:Bedroom" to refer to a room by name.
 
 ## Operation reference
 
-- create_room   — needs \`rect\`. Optional \`name\`. Draws four walls and names the new room.
-- move_room     — needs \`target\` plus one of \`by\` / \`at\` / \`anchor\`. Moves the room's walls
-                  and everything standing inside it. Optional \`mode\`: "auto" (default,
-                  moves walls only if the room stands alone), "walls", or "items".
-- resize_room   — needs \`target\` plus \`rect\`, or \`width\` and/or \`height\`. Rectangular rooms only.
+- create_room   — needs \`rectX\`,\`rectY\`,\`rectW\`,\`rectH\`. Optional \`name\`. Draws four walls
+                  and names the new room.
+- move_room     — needs \`target\` plus dx/dy, atX/atY, or an anchor. Moves the room's walls and
+                  everything standing inside it. Optional \`mode\`: "auto" (default, moves walls
+                  only if the room stands alone), "walls", or "items".
+- resize_room   — needs \`target\` plus a rect, or \`width\` and/or \`height\`. Rectangular rooms only.
 - update_room   — needs \`target\` plus \`name\`, or \`property\` + \`value\` (e.g. patternColor, texture).
 - delete_room   — needs \`target\`. Set \`value:"withItems"\` to remove its furniture too.
-- add_wall      — needs endpoints \`a\` and \`b\`. Optional \`width\` for thickness.
+- add_wall      — needs endpoints \`ax\`,\`ay\`,\`bx\`,\`by\`. Optional \`width\` for thickness.
 - add_opening   — needs \`elementType\` (a door or window type) plus either \`target\` = a wall id,
                   or \`target\` = a room plus \`side\`. Optional \`offset\` (0..1 along the wall).
-- add_item      — needs \`elementType\` plus \`at\` or \`anchor\`. Optional \`rotation\`.
-- move          — needs \`target\` or \`targets\` plus one of \`by\` / \`at\` / \`anchor\`.
+- add_item      — needs \`elementType\` plus atX/atY or an anchor. Optional \`rotation\`.
+- move          — needs \`target\` or \`targets\` plus dx/dy, atX/atY, or an anchor.
 - rotate        — needs \`target\` and \`rotation\`. Add \`property:"relative"\` to turn BY that amount.
-- resize_wall   — needs \`target\` plus \`a\` and \`b\`, or \`distance\` for a new length.
+- resize_wall   — needs \`target\` plus ax/ay and bx/by, or \`distance\` for a new length.
 - delete        — needs \`target\` or \`targets\`.
-- duplicate     — needs \`target\` plus \`at\` or \`by\`.
-
-Add a short \`note\` (max 12 words) to each op explaining it.
+- duplicate     — needs \`target\` plus atX/atY or dx/dy.
 
 ## Worked examples
 
 User: "move this bedroom to the other corner"
 Digest: bounds 0,0..800,620; room ar1 "Bedroom" bbox 0,320..400,620 (north-west); it is selected.
 {"message":"Moved the bedroom to the south-east corner.",
- "ops":[{"op":"move_room","target":"ar1","anchor":{"ref":"scene","place":"se"},
-         "note":"bedroom was north-west, so south-east is opposite"}]}
+ "ops":[{"op":"move_room","target":"ar1","anchorRef":"scene","anchorPlace":"se"}]}
 
 User: "add a window on the north wall and a sofa facing it"
 {"message":"Added a window on the north wall and placed a sofa against the south wall facing it.",
- "ops":[{"op":"add_opening","elementType":"window","target":"ar1","side":"north","note":"centred on north wall"},
-        {"op":"add_item","elementType":"sofa","anchor":{"ref":"ar1","place":"s","align":"inside"},
-         "note":"south side so it faces the window"}]}
+ "ops":[{"op":"add_opening","elementType":"window","target":"ar1","side":"north"},
+        {"op":"add_item","elementType":"sofa","anchorRef":"ar1","anchorPlace":"s"}]}
+
+User: "draw a 4m by 3m kitchen at the origin"
+{"message":"Drew a 4x3m kitchen.",
+ "ops":[{"op":"create_room","rectX":0,"rectY":0,"rectW":400,"rectH":300,"name":"Kitchen"}]}
 
 User: "make it bigger"
 {"message":"Bigger in which direction, and by how much? I can widen the room east-west, extend it north-south, or scale both.",
@@ -205,7 +237,9 @@ async function callOnce({ prompt, digest, history, signal, model }) {
     config: {
       systemInstruction: SYSTEM_INSTRUCTION,
       responseMimeType: 'application/json',
-      responseSchema: RESPONSE_SCHEMA,
+      // Dropped automatically if the decoder rejects it; validation is what
+      // actually guarantees the shape.
+      responseSchema: schemaSupported ? RESPONSE_SCHEMA : undefined,
       temperature: 0.2,
       abortSignal: signal
     }
@@ -230,7 +264,9 @@ async function callOnce({ prompt, digest, history, signal, model }) {
 
   return {
     message: typeof parsed.message === 'string' ? parsed.message : '',
-    ops: Array.isArray(parsed.ops) ? parsed.ops : [],
+    // The wire format is flat (atX/atY rather than at:{x,y}) to keep Gemini's
+    // constrained decoder within its state budget; expand it once, here.
+    ops: expandOps(Array.isArray(parsed.ops) ? parsed.ops : []),
     model,
     usage: response.usageMetadata
       ? {
@@ -271,6 +307,19 @@ async function requestEdit({ prompt, digest, history }) {
       return result;
     } catch (err) {
       lastError = err;
+      if (isSchemaTooComplex(err) && schemaSupported) {
+        console.warn('[gemini] responseSchema rejected as too complex; falling back to plain JSON mode');
+        schemaSupported = false;
+        try {
+          const result = await attempt(model);
+          resolvedModel = model;
+          return result;
+        } catch (retryErr) {
+          lastError = retryErr;
+          if (isUnknownModel(retryErr)) continue;
+          throw retryErr;
+        }
+      }
       if (isUnknownModel(err)) {
         console.warn(`[gemini] model "${model}" unavailable (${err.message}); trying next`);
         continue;
@@ -320,6 +369,11 @@ Give every coordinate in IMAGE PIXELS, with (0,0) at the TOP-LEFT and y increasi
 DOWNWARD — the picture's own coordinate system, exactly as you see it. Do not try to
 convert to metres, and do not flip anything; the application handles that.
 
+Coordinates are flat numbers, never nested objects:
+- a rectangular room is \`x\`, \`y\` (its TOP-LEFT corner), \`w\`, \`h\`
+- a polygon room is \`points\`: a flat list [x0,y0,x1,y1,...] of its corners in order
+- a furniture position is \`x\`, \`y\`
+
 ## Rooms
 
 - Use shape "rect" whenever a room is rectangular. It traces far more reliably than a
@@ -335,8 +389,9 @@ Getting scale wrong produces a plan that is proportionally perfect and completel
 wrong size, so be careful and be honest:
 
 - If the drawing has dimension strings (e.g. "3600", "12'-6\\"", "4.2m"), pick one you
-  can locate precisely, give the two pixel endpoints of what it measures, and its real
-  length in centimetres. Set source to "dimension-annotation".
+  can locate precisely and report it as \`ax\`,\`ay\`,\`bx\`,\`by\` (the two pixel endpoints of
+  what it measures), \`lengthCm\` (its real length), and \`label\` (the text you read). Set
+  source to "dimension-annotation". Alternatively give \`pixelsPerCm\` directly.
 - If there is a scale bar, use that and set source to "scale-bar".
 - If there is neither, set source to "none" and do NOT invent a number. The application
   will ask the user how wide the plan is. A guessed scale is worse than no scale.
@@ -373,7 +428,7 @@ async function callTraceOnce({ image, catalog, hint, imageWidth, imageHeight, si
     config: {
       systemInstruction: TRACE_INSTRUCTION,
       responseMimeType: 'application/json',
-      responseSchema: TRACE_SCHEMA,
+      responseSchema: schemaSupported ? TRACE_SCHEMA : undefined,
       temperature: 0.1,
       abortSignal: signal
     }
@@ -397,7 +452,8 @@ async function callTraceOnce({ image, catalog, hint, imageWidth, imageHeight, si
   }
 
   return {
-    description: parsed,
+    // Flat wire format in, nested shape out — see shared/trace-schema.js.
+    description: expandDescription(parsed),
     model,
     usage: response.usageMetadata
       ? { in: response.usageMetadata.promptTokenCount, out: response.usageMetadata.candidatesTokenCount }
@@ -432,6 +488,19 @@ async function requestTrace({ image, catalog, hint, imageWidth, imageHeight }) {
       return result;
     } catch (err) {
       lastError = err;
+      if (isSchemaTooComplex(err) && schemaSupported) {
+        console.warn('[gemini] trace responseSchema rejected as too complex; falling back to plain JSON mode');
+        schemaSupported = false;
+        try {
+          const result = await attempt(model);
+          resolvedModel = model;
+          return result;
+        } catch (retryErr) {
+          lastError = retryErr;
+          if (isUnknownModel(retryErr)) continue;
+          throw retryErr;
+        }
+      }
       if (isUnknownModel(err)) continue;
       if (isRetryable(err)) {
         console.warn('[gemini] retrying trace after retryable error:', err.message);
