@@ -19,6 +19,8 @@
     "postpublish": "npm run website-update",
     "start-server": "node server/index.js",
     "build-render": "cross-env NODE_OPTIONS=--openssl-legacy-provider npm run build-demo",
+    "build:deploy": "npm run build-render && node scripts/dist-stamp.js write",
+    "verify-dist": "node scripts/dist-stamp.js verify",
     "test-ai": "cross-env BABEL_ENV=commonjs babel-node scripts/ai-op-tests.js",
     "test": "npm run test-ai"
   },

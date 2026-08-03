@@ -12,30 +12,59 @@ there is no CORS to configure.
 
 | Setting | Value |
 |---|---|
-| Build | `yarn install --frozen-lockfile && NODE_OPTIONS=--openssl-legacy-provider yarn build-demo` |
+| Plan | `free` |
+| Build | `yarn install --frozen-lockfile && npm run verify-dist` |
 | Start | `node server/index.js` |
 | Health check | `/healthz` |
 | Node | 20.19.0 (`.node-version` + `NODE_VERSION`) |
+
+Free instances spin down after roughly 15 minutes idle, so the first request
+after a quiet spell takes about a minute to wake. Set `plan: starter` if that
+matters.
 
 Environment variables: `GEMINI_API_KEY` (required), `GEMINI_MODEL` (default
 `gemini-3.6-flash`), `AI_RATE_LIMIT_PER_MIN` (default 20), `AI_TIMEOUT_MS` (default 45000).
 `PORT` is injected by Render — don't declare it.
 
+### Why the deploy doesn't run webpack
+
+Measured peak memory for the bundle is **~750 MB**; a Render free instance has **512 MB**.
+Building on deploy would be killed. `demo/dist` is committed (upstream tracks it —
+`.gitignore`'s `dist/*` is root-anchored and does not match `demo/dist`), so the service
+just serves it.
+
+**The trade:** after changing anything under `src/` or `demo/src/`, the bundle must be
+rebuilt and committed, or the deployed app won't change:
+
+```bash
+npm run build:deploy                 # webpack + writes demo/dist/.build-stamp
+git add demo/dist && git commit -m "Rebuild bundle"
+```
+
+Forgetting is the obvious failure mode, so the deploy guards against it. `npm run
+verify-dist` runs as part of the Render build and **fails the deploy** if the committed
+bundle doesn't match the committed source. It compares a content hash of every file under
+`src/`, `demo/src/`, `package.json`, `demo/webpack.config.js` and `.babelrc` against the
+stamp written at build time — a hash rather than mtimes, because a fresh clone rewrites
+mtimes and they'd tell us nothing.
+
+On a paid instance you can drop all of this and build on Render instead. Restore:
+
+```yaml
+buildCommand: >-
+  yarn install --frozen-lockfile &&
+  NODE_OPTIONS=--openssl-legacy-provider yarn build-demo
+```
+
 ### Why the OpenSSL flag
 
-This project builds with webpack 4, which hashes using OpenSSL's `md4`. Node 17 removed it,
-so the build fails with `ERR_OSSL_EVP_UNSUPPORTED` unless `--openssl-legacy-provider` is
-set. The flag is scoped to the build command only; the server itself runs clean. Node is
-pinned to 20 — new enough for `@google/genai`, old enough that the legacy provider exists.
+webpack 4 hashes using OpenSSL's `md4`. Node 17 removed it, so the build fails with
+`ERR_OSSL_EVP_UNSUPPORTED` unless `--openssl-legacy-provider` is set — which is why
+`build-render` and `build:deploy` set it. It never applies to the server. Node is pinned to
+20: new enough for `@google/genai`, old enough that the legacy provider still exists.
 
-Don't let Render float to the latest Node: a future major may drop the legacy provider
+Don't let Render float to the latest Node — a future major may drop the legacy provider
 entirely. The `.node-version` pin is what protects you.
-
-### If the build ever breaks
-
-`demo/dist` is committed (upstream tracks it — `.gitignore`'s `dist/*` is root-anchored and
-does not match `demo/dist`). So you can drop the build command to
-`yarn install --frozen-lockfile` and serve the committed bundle while you sort the build out.
 
 ### Yarn, not npm
 
