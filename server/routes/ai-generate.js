@@ -30,9 +30,12 @@ router.post('/generate', async (req, res) => {
     );
   }
 
+  // A program on the way in means "adjust this", and the reply is a patch.
+  const program = body.program && typeof body.program === 'object' ? body.program : null;
+
   let result;
   try {
-    result = await requestProgram({ prompt, catalog: body.catalog });
+    result = await requestProgram({ prompt, catalog: body.catalog, program });
   } catch (err) {
     console.error('[ai-generate] upstream failure:', err && err.message, err && err.raw);
     if (err && (err.name === 'AbortError' || err.code === 'ETIMEDOUT')) {
@@ -54,7 +57,12 @@ router.post('/generate', async (req, res) => {
 
   // The program is returned raw. Laying it out happens on the client, so the
   // user can adjust a number and re-run without paying for another model call.
-  res.json({ program: result.program, model: result.model, usage: result.usage });
+  res.json({
+    program: result.program,
+    patch: !!result.patch,
+    model: result.model,
+    usage: result.usage
+  });
 });
 
 module.exports = router;

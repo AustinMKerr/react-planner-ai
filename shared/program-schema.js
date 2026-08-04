@@ -34,14 +34,25 @@ const ARRANGEMENTS = [
 
 const UNIT_TYPE = {
   type: 'object',
-  propertyOrdering: ['name', 'count', 'bedrooms', 'bathrooms', 'areaSqft', 'areaM2'],
+  propertyOrdering: ['name', 'count', 'bedrooms', 'bathrooms', 'areaSqft', 'areaM2', 'extraRooms'],
   properties: {
     name: str,
     count: num,
     bedrooms: num,
     bathrooms: num,
     areaSqft: num,
-    areaM2: num
+    areaM2: num,
+
+    /*
+     * Rooms beyond the bedrooms, bathrooms, kitchen and living space every unit
+     * gets: "Office", "Dining", "Laundry", "Walk-in closet".
+     *
+     * A flat list of names rather than {name, count} objects, and repetition
+     * expresses a count. Nesting objects inside an array inside an array is
+     * exactly the shape that pushes Gemini's constrained decoder over its state
+     * budget, and two offices is a rarer brief than one.
+     */
+    extraRooms: { type: 'array', items: str }
   },
   required: ['count', 'bedrooms', 'bathrooms']
 };
@@ -80,4 +91,24 @@ const PROGRAM_SCHEMA = {
   required: ['message', 'arrangement', 'units']
 };
 
-module.exports = { PROGRAM_SCHEMA, ARRANGEMENTS };
+/*
+ * The same shape, with nothing required but `message`.
+ *
+ * Once a program is on screen as a form the user has been editing, "make the
+ * bedrooms bigger" must not silently reset the wall thickness they set by hand.
+ * So a refinement returns only the fields it means to change, and the client
+ * merges them. It is the same reasoning as edit operations against a plan: the
+ * model changes what it was asked to change, and nothing else moves.
+ *
+ * `units` is the exception — it is replaced wholesale when present, because a
+ * per-unit patch language would need element identity, and a unit list is four
+ * numbers long.
+ */
+const PROGRAM_PATCH_SCHEMA = {
+  type: 'object',
+  propertyOrdering: PROGRAM_SCHEMA.propertyOrdering,
+  properties: PROGRAM_SCHEMA.properties,
+  required: ['message']
+};
+
+module.exports = { PROGRAM_SCHEMA, PROGRAM_PATCH_SCHEMA, ARRANGEMENTS };

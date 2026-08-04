@@ -2,7 +2,7 @@
 
 const { RESPONSE_SCHEMA, MAX_OPS, expandOps } = require('../shared/ops-schema');
 const { TRACE_SCHEMA, expandDescription } = require('../shared/trace-schema');
-const { PROGRAM_SCHEMA } = require('../shared/program-schema');
+const { PROGRAM_SCHEMA, PROGRAM_PATCH_SCHEMA } = require('../shared/program-schema');
 
 const DEFAULT_MODEL = 'gemini-2.5-flash';
 const DEFAULT_TIMEOUT_MS = 45000;
@@ -575,6 +575,14 @@ have to be sensible, not exact.
 If the user gives an area per unit, pass it through as areaSqft or areaM2 — whichever unit
 they used. If they say nothing about size, leave it out and a sensible default is applied.
 
+## Rooms
+
+Every unit gets its bedrooms and bathrooms plus a kitchen and a living space; you do not ask
+for those. \`extraRooms\` is for anything else the brief names — "office", "dining", "laundry",
+"walk-in closet", "pantry", "entry" — as a flat list of names, repeated if there are two.
+Leave it out when the brief names none. Do not put a bedroom, bathroom, kitchen or living
+room in it; those are counted fields.
+
 Set core true when there are several units and they need shared access (lifts, stairs); the
 engine puts it at the centre with circulation to each unit.
 
@@ -595,22 +603,52 @@ single unit with your best reading and say plainly in \`message\` what you assum
 user can correct it in one sentence.
 `.trim();
 
-async function callProgramOnce({ prompt, catalog, signal, model }) {
+/*
+ * Refining a program the user is already looking at.
+ *
+ * A full re-read would be the easy implementation and the wrong one: the form
+ * on screen holds decisions the user made by hand, and a brief that never
+ * mentioned wall thickness would quietly reset it. So a refinement returns only
+ * the fields it means to change, exactly as an edit against a plan returns only
+ * the operations it means to perform.
+ */
+const PROGRAM_PATCH_INSTRUCTION = `
+You are adjusting a building program a user is editing in a form. You are given the CURRENT
+program and one instruction. You return ONLY the fields that instruction changes.
+
+- Omit every field the instruction does not touch. Omitted means "leave as it is". Returning
+  a field with its existing value is harmless but pointless; returning a field the user did
+  not ask about is a bug, because it overwrites a choice they made by hand.
+- \`units\` is the exception: if any unit changes, return the WHOLE units array with your
+  change applied, since there is no way to address one unit on its own.
+- \`message\` is required. One sentence, saying what you changed. If the instruction asks for
+  something you cannot express in these fields — a room shape, a specific wall, a view — say
+  so there and change nothing, because the chat panel edits the drawn plan and this form
+  does not.
+- Never invent a new arrangement, door type, window type or texture that is not offered.
+
+The field meanings are the same as when the program was first written:
+
+${PROGRAM_INSTRUCTION}
+`.trim();
+
+async function callProgramOnce({ prompt, catalog, program, signal, model }) {
   const ai = await getClient();
+  const refining = !!program;
+
+  const parts = [{ text: 'CATALOG (the only types that exist):\n' + JSON.stringify(catalog || {}) }];
+  if (refining) parts.push({ text: 'CURRENT PROGRAM:\n' + JSON.stringify(program) });
+  parts.push({ text: (refining ? 'INSTRUCTION:\n' : 'BRIEF:\n') + prompt });
 
   const response = await ai.models.generateContent({
     model,
-    contents: [{
-      role: 'user',
-      parts: [
-        { text: 'CATALOG (the only types that exist):\n' + JSON.stringify(catalog || {}) },
-        { text: 'BRIEF:\n' + prompt }
-      ]
-    }],
+    contents: [{ role: 'user', parts }],
     config: {
-      systemInstruction: PROGRAM_INSTRUCTION,
+      systemInstruction: refining ? PROGRAM_PATCH_INSTRUCTION : PROGRAM_INSTRUCTION,
       responseMimeType: 'application/json',
-      responseSchema: schemaSupported ? PROGRAM_SCHEMA : undefined,
+      responseSchema: schemaSupported
+        ? (refining ? PROGRAM_PATCH_SCHEMA : PROGRAM_SCHEMA)
+        : undefined,
       temperature: 0.2,
       abortSignal: signal
     }
@@ -633,18 +671,25 @@ async function callProgramOnce({ prompt, catalog, signal, model }) {
     throw err;
   }
 
-  return { program: parsed, model, usage: response.usageMetadata };
+  // A refinement is a patch, and the client merges it into what is on screen;
+  // labelling it here means the client never has to guess which it asked for.
+  return { program: parsed, patch: refining, model, usage: response.usageMetadata };
 }
 
-/** Turn a plain-language brief into a building program. */
-async function requestProgram({ prompt, catalog }) {
+/**
+ * Turn a plain-language brief into a building program.
+ *
+ * With `program` given, the prompt is read as an adjustment to it and the
+ * result is a PATCH — only the fields that changed.
+ */
+async function requestProgram({ prompt, catalog, program }) {
   const timeoutMs = Number(process.env.AI_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
 
   const attempt = async model => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      return await callProgramOnce({ prompt, catalog, signal: controller.signal, model });
+      return await callProgramOnce({ prompt, catalog, program, signal: controller.signal, model });
     } finally {
       clearTimeout(timer);
     }
@@ -684,6 +729,6 @@ async function requestProgram({ prompt, catalog }) {
 
 module.exports = {
   requestEdit, requestTrace, requestProgram,
-  SYSTEM_INSTRUCTION, TRACE_INSTRUCTION, PROGRAM_INSTRUCTION,
+  SYSTEM_INSTRUCTION, TRACE_INSTRUCTION, PROGRAM_INSTRUCTION, PROGRAM_PATCH_INSTRUCTION,
   DEFAULT_MODEL
 };

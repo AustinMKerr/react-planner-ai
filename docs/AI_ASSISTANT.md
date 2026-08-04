@@ -142,9 +142,28 @@ elements `require` images through webpack loaders).
 
 ## Generating a floorplan
 
-**Generate a floorplan from this…** takes a brief in the composer — *"four 1500 sqft units,
-one per corner, 3 beds and 2 baths each, central lift core"* — and lays out a whole floor.
-Typing a brief straight into the chat box works too; see *Routing* below.
+The drawer has two panes, because these are two jobs.
+
+**Chat** changes the plan that is already drawn. The plan is the source of truth and a
+sentence is a change to it.
+
+**New plan** starts one that does not exist yet. That is the opposite problem: there is
+nothing to point at, and the decisions — how many units, how big, how many bathrooms, how
+thick the walls — are a dozen values that want to be seen together and adjusted one at a
+time. A chat transcript is a bad way to hold twelve numbers, so the builder holds them as
+fields with real values in them, filled from a brief if you have one and from sensible
+defaults if you do not.
+
+Three ways to change anything, in increasing cost:
+
+1. **Edit the field.** Free and instant. The layout is pure arithmetic, so the preview —
+   unit count, room count, footprint, and any warnings — updates on the keystroke with no
+   model call at all.
+2. **Ask in a sentence.** One model call, and it returns only the fields it changes, so
+   nothing you set by hand is reset behind you. See *Refinements are patches* below.
+3. **Re-read the brief.** Starts the fields over.
+
+Nothing reaches the plan until **Draw it**, and that lands as a single undo step.
 
 Same split as everything else, and for the same reason. The model returns a **program**
 (`shared/program-schema.js`): how many units, how many bedrooms and bathrooms, roughly how
@@ -156,11 +175,39 @@ centimetres, corridors pinch to nothing, bedrooms come out 1.4 m wide. Those are
 the failures that make a plan useless, and precisely what a few dozen lines of arithmetic
 prevent.
 
-### Routing: one box, two engines
+### Refinements are patches
 
-The button is not the only way in, because nobody looks for a button when there is a text
-box right there. `src/ai/intent.js` decides, before anything is sent, whether a message is a
-building to be built or a change to an existing plan, and `send()` routes it accordingly.
+`shared/program-schema.js` carries two shapes: the full program, and a **patch** with
+nothing required but `message`. A refinement returns the patch, and `mergeProgramPatch` in
+`src/ai/program.js` applies it field by field.
+
+The reason is the same one behind edit operations against a plan. The form on screen holds
+decisions the user made by hand, and "make the walls thicker" has no business resetting the
+bathroom count they just corrected. A full re-read would be the easy implementation and the
+wrong one.
+
+`units` is the exception — it is replaced whole when the patch carries it, because there is
+no way to address one unit on its own without element identity, and a unit is four numbers.
+Each unit still keeps the fields the patch did not mention, so "give it another bathroom"
+does not blank its name.
+
+### Additional rooms
+
+Every unit gets its bedrooms and bathrooms plus a kitchen and a living space. Anything else
+— *Office*, *Dining*, *Laundry*, *Walk-in closet* — is a free-text list on the unit, chips
+in the form and `extraRooms` in the schema.
+
+They are classified by keyword rather than by an enum (`roomKind` in `generate.js`), so an
+unrecognised name still gets a room; it just gets the default minimum size and no furniture.
+That is the right failure — a *Wine cellar* nobody anticipated is better drawn than dropped.
+The minimums are per kind, and deliberately small for the rooms that really are small: a
+walk-in closet is legitimately a metre wide.
+
+### Routing: chat hands a brief over
+
+Nobody looks for a tab when there is a text box right there, so a build request typed into
+the chat box is not answered there and not refused either — `src/ai/intent.js` recognises it
+and `openBuilder` moves it to the New plan pane with the brief already read into the fields.
 
 This was a real failure, not a hypothetical one. *"3 BED 2 BATH. DO 2000 SQFT"* went to the
 edit path, which has no operation that lays out a dwelling, and came back as *"I can't
@@ -171,14 +218,13 @@ The rules are small and deliberate. Any verb that only makes sense against somet
 drawn — *move*, *resize*, *delete*, *rename* — settles it as an edit immediately, as does
 having something selected. Otherwise bedroom counts, bathroom counts, unit counts and floor
 areas each score a point, naming a whole dwelling to create scores two, and two points
-routes to the generator. *add* and *put* are pointedly **not** edit verbs: *"add a 2 bed unit"*
+routes to the builder. *add* and *put* are pointedly **not** edit verbs: *"add a 2 bed unit"*
 is a build request, and *"add a sofa"* scores nothing else so it routes to edits anyway.
 
-A rule set will get it wrong sometimes, so being wrong is made cheap. A false negative meets
-an edit path that now assumes defaults instead of asking. A false positive falls back to the
-edit path automatically when the layout fails, so the user never hits a dead end — and if it
-succeeds anyway, it is still one Ctrl+Z. Every prompt above is a test in
-`scripts/ai-generate-tests.js`.
+A rule set will get it wrong sometimes, so being wrong is made cheap. Handing over draws
+nothing — it fills in a form and waits — so a false positive costs a glance at the wrong
+pane and a click back, and a false negative meets an edit path that now assumes defaults
+instead of asking. Every prompt above is a test in `scripts/ai-generate-tests.js`.
 
 ### Under-specified is not ambiguous
 

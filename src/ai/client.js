@@ -139,14 +139,14 @@ export function requestTrace({ image, imageWidth, imageHeight, catalog, hint }) 
  * computed locally by `generate.js`, so parameters can be adjusted and redrawn
  * without another model call.
  */
-export function requestProgram({ prompt, catalog }) {
+export function requestProgram({ prompt, catalog, program }) {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
 
   return fetch(`${apiBase()}/api/ai/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt, catalog }),
+    body: JSON.stringify({ prompt, catalog, program }),
     signal: controller ? controller.signal : undefined
   })
     .then(response =>

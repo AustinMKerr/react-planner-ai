@@ -42,13 +42,58 @@ export const LIMITS = {
     kitchen: { width: 200, depth: 200 },
     living: { width: 280, depth: 280 },
     core: { width: 240, depth: 240 },
+
+    // Additional rooms. A named room the user asked for is worth keeping even
+    // when it is small — a walk-in closet is legitimately 1 m wide, and
+    // dropping it would be a worse answer than drawing it.
+    office: { width: 200, depth: 200 },
+    dining: { width: 220, depth: 220 },
+    laundry: { width: 140, depth: 140 },
+    closet: { width: 90, depth: 90 },
+    pantry: { width: 90, depth: 90 },
+    entry: { width: 110, depth: 110 },
+    hall: { width: 100, depth: 100 },
+
     default: { width: 150, depth: 150 }
   },
 
   // Fraction of a unit's depth given to the bedroom band when bedrooms are
   // gathered along one side.
-  bedroomBand: { min: 0.3, max: 0.55, default: 0.42 }
+  bedroomBand: { min: 0.3, max: 0.55, default: 0.42 },
+
+  extraRoomsPerUnit: 8
 };
+
+/*
+ * What an additional room is, as far as the layout is concerned.
+ *
+ * Users type "Home office", "Walk-in closet", "Utility"; the engine needs a
+ * minimum size and a furnishing rule. Matching on a keyword rather than an
+ * enum means an unrecognised name still gets a room — it just gets the default
+ * minimum and no furniture, which is the right failure.
+ */
+const KIND_WORDS = [
+  ['office', /\b(office|study|den|work\s?room)\b/i],
+  ['dining', /\b(dining|dinning|breakfast)\b/i],
+  ['laundry', /\b(laundry|utility|mud\s?room)\b/i],
+  ['closet', /\b(closet|wardrobe|dressing)\b/i],
+  ['pantry', /\b(pantry|larder|storage|store)\b/i],
+  ['entry', /\b(entry|entrance|foyer|vestibule|porch)\b/i],
+  ['hall', /\b(hall|hallway|landing|corridor)\b/i],
+  ['bedroom', /\b(bed\s?room|bedroom|guest\s?room|nursery)\b/i],
+  ['bathroom', /\b(bath|shower|wc|toilet|powder)\b/i],
+  ['kitchen', /\b(kitchen|kitchenette)\b/i],
+  ['living', /\b(living|lounge|family|sitting|great\s?room)\b/i]
+];
+
+/** Classify a free-text room name into a layout kind. */
+export function roomKind(name) {
+  const text = String(name || '');
+  for (let i = 0; i < KIND_WORDS.length; i++) {
+    if (KIND_WORDS[i][1].test(text)) return KIND_WORDS[i][0];
+  }
+  return 'default';
+}
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 const snap = (v, grid = 5) => Math.round(v / grid) * grid;
@@ -80,11 +125,17 @@ export function resolveProgram(program = {}) {
       warnings.push(`Unit area was outside the buildable range and has been clamped to ${Math.round(clampedArea / 10000)} m².`);
     }
 
+    const extraRooms = (Array.isArray(spec.extraRooms) ? spec.extraRooms : [])
+      .map(name => String(name || '').trim())
+      .filter(Boolean)
+      .slice(0, LIMITS.extraRoomsPerUnit);
+
     for (let i = 0; i < count; i++) {
       units.push({
         name: spec.name || 'Unit',
         bedrooms: clamp(Math.round(spec.bedrooms || 0), LIMITS.bedroomsPerUnit.min, LIMITS.bedroomsPerUnit.max),
         bathrooms: clamp(Math.round(spec.bathrooms || 0), LIMITS.bathroomsPerUnit.min, LIMITS.bathroomsPerUnit.max),
+        extraRooms,
         area: clampedArea
       });
     }
@@ -243,6 +294,30 @@ export function layoutUnit(rect, unit, resolved, outward = 'n') {
     });
     cursor += w;
   }
+
+  /*
+   * Additional rooms share the main band with the bathrooms, kitchen and
+   * living space, and take their turn before the kitchen so that the living
+   * room keeps the remainder — it is the one room whose whole job is to be
+   * generous, and the one people notice when it is a corridor.
+   */
+  (unit.extraRooms || []).forEach((roomName, i) => {
+    const kind = roomKind(roomName);
+    const min = LIMITS.minRoom[kind] || LIMITS.minRoom.default;
+    const w = snap(Math.max(min.width, W * 0.18));
+
+    if (cursor + w > W - LIMITS.minRoom.living.width - LIMITS.minRoom.kitchen.width) {
+      warnings.push(`${label}: dropped ${roomName}, not enough width left for it.`);
+      return;
+    }
+
+    rooms.push({
+      name: `${label} ${roomName}`,
+      kind,
+      rect: toPlan({ x: cursor, y: 0, w, h: restH })
+    });
+    cursor += w;
+  });
 
   const kitchenW = snap(Math.max(LIMITS.minRoom.kitchen.width, W * 0.22));
   if (cursor + kitchenW + LIMITS.minRoom.living.width <= W) {
@@ -543,6 +618,25 @@ export function generateFloor(program, options = {}) {
         case 'living':
           put('sofa', 's');
           put('tv', 'n');
+          break;
+        case 'office':
+          // `table` rather than `desk`: the demo catalog's desk is a 4m
+          // L-shaped office workstation, which fills a home office wall to
+          // wall and reads as a mistake.
+          put('table', 'n');
+          put('chair', 'center');
+          put('bookcase', 'w');
+          break;
+        case 'dining':
+          put('table', 'center');
+          put('dining chair', 'e');
+          put('dining chair', 'w');
+          break;
+        case 'closet':
+          put('wardrobe', 'n');
+          break;
+        case 'laundry':
+          put('sink', 'n');
           break;
         default:
           break;

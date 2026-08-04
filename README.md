@@ -9,8 +9,11 @@
   - **Edits the plan** from plain language — *"move this bedroom to the other corner"*,
     *"add a desk against the north wall"*.
   - **Generates a whole floor** from a brief — *"3 bed 2 bath, 2000 sqft"*, *"four 1500 sqft
-    units, one per corner, central lift core"*. The model returns a program; the geometry is
-    computed, so room sizes, wall thicknesses and corridors are enforced rather than guessed.
+    units, one per corner, central lift core"*. The brief fills in a form of real, editable
+    values — units, bedrooms, bathrooms, additional rooms, wall thickness, corridor width,
+    door and window types — which you can then adjust by hand or by asking. The model
+    returns a program; the geometry is computed, so room sizes, wall thicknesses and
+    corridors are enforced rather than guessed.
   - **Traces an uploaded floorplan or rendering** into real walls, rooms and openings.
 
   In all three cases the model emits small **operations** that are validated and merged into

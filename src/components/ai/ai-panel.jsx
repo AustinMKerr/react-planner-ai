@@ -3,12 +3,13 @@ import PropTypes from 'prop-types';
 
 import * as SharedStyle from '../../shared-style';
 import AIMessage from './ai-message';
+import PlanBuilder from './plan-builder';
 import { buildDigest, buildCatalogSummary, visibleRect } from '../../ai/digest';
 import { applyOps } from '../../ai/apply-ops';
 import { traceToOps } from '../../ai/trace';
-import { generateFloor } from '../../ai/generate';
 import { looksLikeGeneration } from '../../ai/intent';
-import { requestEdit, requestTrace, requestProgram, readImageFile } from '../../ai/client';
+import { describeProgram } from '../../ai/program';
+import { requestEdit, requestTrace, readImageFile } from '../../ai/client';
 
 /**
  * The AI chat drawer.
@@ -133,6 +134,24 @@ const STYLE_EMPTY = {
   opacity: 0.7
 };
 
+const STYLE_TABS = {
+  display: 'flex',
+  flex: '0 0 auto',
+  borderBottom: '1px solid #222',
+  backgroundColor: SharedStyle.PRIMARY_COLOR.alt
+};
+
+const styleTab = active => ({
+  flex: '1 1 0',
+  padding: '7px 4px',
+  fontSize: '11.5px',
+  textAlign: 'center',
+  cursor: 'pointer',
+  color: active ? SharedStyle.COLORS.white : SharedStyle.PRIMARY_COLOR.text_alt,
+  backgroundColor: active ? SharedStyle.PRIMARY_COLOR.main : 'transparent',
+  borderBottom: active ? `2px solid ${SharedStyle.SECONDARY_COLOR.alt}` : '2px solid transparent'
+});
+
 const EXAMPLES = [
   'four 1500 sqft units, one per corner, 3 beds and 2 baths each, central lift core',
   'move this bedroom to the other corner',
@@ -146,6 +165,18 @@ export default class AIPanel extends Component {
   constructor(props, context) {
     super(props, context);
     this.state = {
+      /*
+       * Two panes, because they are two jobs. `chat` changes the plan that
+       * exists; `build` starts one that does not. A conversation is the right
+       * shape for the first and the wrong shape for the second — a new
+       * building is a dozen decisions that want to be seen at once and
+       * adjusted one at a time, not recited in a sentence.
+       */
+      tab: 'chat',
+      builderBrief: '',
+      builderAutoRead: false,
+      builderKey: 0,
+
       messages: [],
       draft: '',
       busy: false,
@@ -157,6 +188,7 @@ export default class AIPanel extends Component {
     };
     this.logRef = null;
     this.fileRef = null;
+    this.onBuilderDraw = this.onBuilderDraw.bind(this);
     this.onPickImage = this.onPickImage.bind(this);
     this.onStartResize = this.onStartResize.bind(this);
     this.onResize = this.onResize.bind(this);
@@ -423,109 +455,52 @@ export default class AIPanel extends Component {
   /* --- floorplan generation ------------------------------------------- */
 
   /**
-   * Build a whole floor from a brief.
+   * Draw what the builder laid out.
    *
-   * The model returns a PROGRAM — unit counts, beds, baths, sizes, arrangement
-   * — and `generateFloor` does the geometry, enforcing minimum room sizes,
-   * wall thicknesses and corridor widths. That split is why the output is
-   * coherent: the arithmetic never depends on the model.
+   * The builder has already produced and previewed the operations, so there is
+   * nothing left to confirm — a second "are you sure" after a panel showing the
+   * room count and footprint would only be in the way. It goes straight in as
+   * one undo step, and the transcript keeps an Undo button on it.
    */
-  generate(options) {
-    const opts = options || {};
-    const brief = typeof opts.brief === 'string' ? opts.brief.trim() : this.state.draft.trim();
-    if (!brief || this.state.busy) return;
-
-    // When the chat box routed here the prompt is already in the transcript as
-    // the user typed it; re-pushing it with a banner would read as if they had
-    // said something they did not.
-    if (!opts.echoed) this.push({ role: 'user', text: `🏢 Generate a floorplan: ${brief}` });
-    this.setState({ draft: '', busy: true, pending: null, awaitingScale: null });
-
-    requestProgram({
-      prompt: brief,
-      catalog: buildCatalogSummary(this.props.state.get('catalog'))
-    })
-      .then(response => {
-        const program = response.program || {};
-        const laid = generateFloor(program, { origin: this.traceOrigin() });
-
-        if (!laid.ok) {
-          // A routed prompt was only guessed to be a build request, so a
-          // failure here must not be a dead end: hand it to the edit path,
-          // which will do something with it rather than nothing.
-          if (opts.routed) return this.sendEdit(brief);
-          this.push({
-            role: 'assistant',
-            error: true,
-            text: `${program.message || ''} ${laid.reason || 'I could not lay that out.'}`.trim()
-          });
-          this.setState({ busy: false });
-          return;
-        }
-
-        const dry = (() => {
-          try {
-            return applyOps(this.props.state, laid.ops, {
-              mode: 'best_effort', maxOps: TRACE_MAX_OPS
-            });
-          } catch (e) {
-            return { ok: false, results: [{ status: 'error', message: e.message }], carried: [] };
-          }
-        })();
-
-        if (!dry.results.some(r => r.status === 'ok')) {
-          if (opts.routed) return this.sendEdit(brief);
-          this.push({
-            role: 'assistant',
-            error: true,
-            text: 'The layout came out but none of it could be drawn.',
-            results: dry.results.slice(0, 8)
-          });
-          this.setState({ busy: false });
-          return;
-        }
-
-        const s = laid.summary;
-        const size = `${(s.footprint.width / 100).toFixed(1)}m × ${(s.footprint.height / 100).toFixed(1)}m`;
-
-        // Say out loud that a sentence in the chat box became a whole building,
-        // and that it costs one keystroke to take back.
-        const routed = opts.routed ? 'Read that as a plan to build, so here it is. ' : '';
-
-        this.push({
-          role: 'assistant',
-          text:
-            routed +
-            `${program.message || 'Here is the floor.'} ` +
-            `${s.units} unit${s.units === 1 ? '' : 's'}, ${s.rooms} rooms, ${size} overall — ` +
-            `${s.arrangement} arrangement, ${s.wallThickness}cm walls` +
-            `${s.core ? ', with a central core' : ''}` +
-            `${s.furnished ? ', furnished' : ''}.` +
-            (program.styleNote ? ` ${program.styleNote}` : ''),
-          results: dry.results.filter(r => r.status !== 'ok').slice(0, 6),
-          warnings: laid.warnings,
-          awaitingConfirm: true
+  onBuilderDraw(result, program) {
+    const dry = (() => {
+      try {
+        return applyOps(this.props.state, result.ops, {
+          mode: 'best_effort', maxOps: TRACE_MAX_OPS
         });
+      } catch (e) {
+        return { ok: false, results: [{ status: 'error', message: e.message }], carried: [] };
+      }
+    })();
 
-        this.setState({
-          busy: false,
-          pending: {
-            ops: laid.ops,
-            text: 'Generated the floorplan.',
-            dry,
-            maxOps: TRACE_MAX_OPS,
-            mode: 'best_effort'
-          }
-        });
-      })
-      .catch(err => {
-        this.push({
-          role: 'assistant',
-          error: true,
-          text: err && err.message ? err.message : 'Could not generate a floorplan.'
-        });
-        this.setState({ busy: false });
+    this.setState({ tab: 'chat' });
+
+    if (!dry.results.some(r => r.status === 'ok')) {
+      this.push({
+        role: 'assistant',
+        error: true,
+        text: 'The layout came out but none of it could be drawn.',
+        results: dry.results.slice(0, 8)
       });
+      return;
+    }
+
+    const s = result.summary;
+    const size = `${(s.footprint.width / 100).toFixed(1)}m × ${(s.footprint.height / 100).toFixed(1)}m`;
+
+    this.push({ role: 'user', text: `🏢 ${describeProgram(program)}` });
+    this.commit(
+      result.ops,
+      `Drew ${s.units} unit${s.units === 1 ? '' : 's'}, ${s.rooms} rooms, ${size} overall — ` +
+      `${s.arrangement} arrangement, ${s.wallThickness}cm walls` +
+      `${s.core ? ', with a central core' : ''}${s.furnished ? ', furnished' : ''}.`,
+      dry,
+      { mode: 'best_effort', maxOps: TRACE_MAX_OPS }
+    );
+    // Warnings are already on screen in the builder's preview, where they were
+    // visible before the button was pressed. Repeating them here would be
+    // reporting a decision back to the person who made it.
+    this.setState({ busy: false, pending: null });
   }
 
   /**
@@ -568,11 +543,36 @@ export default class AIPanel extends Component {
     this.setState({ draft: '' });
 
     if (building) {
-      this.generate({ brief: prompt, echoed: true, routed: true });
+      this.openBuilder(prompt);
       return;
     }
 
     this.sendEdit(prompt);
+  }
+
+  /**
+   * Hand a build request over to the builder, with the brief already in it.
+   *
+   * Not answered here, because chat is the wrong instrument for it — but not
+   * refused either, which is what used to happen. The brief carries across and
+   * is read straight away, so the cost of having typed it in the wrong box is
+   * one glance at a different pane.
+   */
+  openBuilder(brief) {
+    this.push({
+      role: 'assistant',
+      text:
+        'That reads as a new plan rather than a change to this one, so I have opened it ' +
+        'in New plan — every value is a field you can adjust before anything is drawn.'
+    });
+    this.setState(prev => ({
+      tab: 'build',
+      builderBrief: brief,
+      builderAutoRead: true,
+      // Remounts the builder, so a second brief starts from defaults rather
+      // than from the last one's numbers.
+      builderKey: prev.builderKey + 1
+    }));
   }
 
   /** Merge a change into the plan that already exists. */
@@ -702,16 +702,143 @@ export default class AIPanel extends Component {
           ))}
         </ul>
         <p style={{ marginBottom: 0, marginTop: '12px', fontSize: '11px' }}>
-          Each request is one undo step.
+          Each request is one undo step. To start a building from nothing, use{' '}
+          <span
+            style={{ cursor: 'pointer', textDecoration: 'underline dotted' }}
+            onClick={() => this.setState({ tab: 'build' })}
+          >New plan</span>.
         </p>
       </div>
     );
   }
 
-  render() {
-    const { width, height, onClose, projectActions } = this.props;
+  renderChat() {
+    const { projectActions } = this.props;
     const { messages, draft, busy, pending, awaitingScale, scaleDraft } = this.state;
     const selectionLabel = this.currentSelectionLabel();
+
+    return [
+      <div style={STYLE_LOG} key="log" ref={ref => { this.logRef = ref; }}>
+        {messages.length === 0 ? this.renderEmpty() : null}
+        {messages.map((message, i) => (
+          <AIMessage
+            key={i}
+            message={message}
+            onUndo={message.applied ? () => projectActions.undo() : null}
+          />
+        ))}
+
+        {pending ? (
+          <div style={{ marginRight: '12px' }}>
+            <button
+              style={{ ...STYLE_SEND, marginTop: 0, width: 'auto', padding: '5px 12px' }}
+              onClick={() => this.confirmPending()}
+            >Apply</button>
+            <button
+              style={{
+                ...STYLE_SEND,
+                marginTop: 0,
+                marginLeft: '6px',
+                width: 'auto',
+                padding: '5px 12px',
+                backgroundColor: SharedStyle.PRIMARY_COLOR.input
+              }}
+              onClick={() => this.discardPending()}
+            >Discard</button>
+          </div>
+        ) : null}
+
+        {busy ? (
+          <div style={{ ...STYLE_EMPTY, fontStyle: 'italic' }}>Thinking…</div>
+        ) : null}
+      </div>,
+
+      <div style={STYLE_COMPOSER} key="composer">
+        {awaitingScale ? (
+          <div style={{ marginBottom: '8px' }}>
+            <div style={{ ...STYLE_CHIP, backgroundColor: SharedStyle.MATERIAL_COLORS[500].orange }}>
+              How wide is the plan?
+            </div>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <input
+                style={{ ...STYLE_TEXTAREA, minHeight: 0, height: '28px', flex: '1 1 auto' }}
+                type="number"
+                min="0"
+                step="0.1"
+                placeholder="metres"
+                value={scaleDraft}
+                onChange={e => this.setState({ scaleDraft: e.target.value })}
+                onKeyDown={e => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') { e.preventDefault(); this.submitScale(); }
+                }}
+              />
+              <button
+                style={{ ...STYLE_SEND, marginTop: 0, width: 'auto', padding: '5px 12px' }}
+                onClick={() => this.submitScale()}
+              >Scale</button>
+            </div>
+          </div>
+        ) : null}
+
+        {selectionLabel ? (
+          <div style={STYLE_CHIP}>{`"this" = ${selectionLabel}`}</div>
+        ) : null}
+        <textarea
+          style={STYLE_TEXTAREA}
+          value={draft}
+          placeholder="Describe a change…"
+          disabled={busy}
+          onChange={e => this.setState({ draft: e.target.value })}
+          onKeyDown={this.onKeyDown}
+        />
+        <button style={STYLE_SEND} onClick={this.send} disabled={busy || !draft.trim()}>
+          {busy ? 'Working…' : 'Send'}
+        </button>
+      </div>
+    ];
+  }
+
+  renderBuilder() {
+    const { busy } = this.state;
+
+    return [
+      <PlanBuilder
+        key={`builder-${this.state.builderKey}`}
+        catalog={buildCatalogSummary(this.props.state.get('catalog'))}
+        origin={this.traceOrigin()}
+        initialBrief={this.state.builderBrief}
+        autoRead={this.state.builderAutoRead}
+        onDraw={this.onBuilderDraw}
+      />,
+
+      <div style={STYLE_COMPOSER} key="trace">
+        <input
+          ref={ref => { this.fileRef = ref; }}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          style={{ display: 'none' }}
+          onChange={this.onPickImage}
+        />
+        <button
+          style={{
+            ...STYLE_SEND,
+            marginTop: 0,
+            backgroundColor: SharedStyle.PRIMARY_COLOR.input
+          }}
+          title="Read a floorplan image and rebuild it as walls and rooms"
+          disabled={busy}
+          onClick={() => this.fileRef && this.fileRef.click()}
+        >
+          …or trace a floorplan image
+        </button>
+      </div>
+    ];
+  }
+
+  render() {
+    const { width, height, onClose } = this.props;
+    const { tab } = this.state;
 
     return (
       <aside
@@ -731,117 +858,20 @@ export default class AIPanel extends Component {
           >×</span>
         </div>
 
-        <div style={STYLE_LOG} ref={ref => { this.logRef = ref; }}>
-          {messages.length === 0 ? this.renderEmpty() : null}
-          {messages.map((message, i) => (
-            <AIMessage
-              key={i}
-              message={message}
-              onUndo={message.applied ? () => projectActions.undo() : null}
-            />
-          ))}
-
-          {pending ? (
-            <div style={{ marginRight: '12px' }}>
-              <button
-                style={{ ...STYLE_SEND, marginTop: 0, width: 'auto', padding: '5px 12px' }}
-                onClick={() => this.confirmPending()}
-              >Apply</button>
-              <button
-                style={{
-                  ...STYLE_SEND,
-                  marginTop: 0,
-                  marginLeft: '6px',
-                  width: 'auto',
-                  padding: '5px 12px',
-                  backgroundColor: SharedStyle.PRIMARY_COLOR.input
-                }}
-                onClick={() => this.discardPending()}
-              >Discard</button>
-            </div>
-          ) : null}
-
-          {busy ? (
-            <div style={{ ...STYLE_EMPTY, fontStyle: 'italic' }}>Thinking…</div>
-          ) : null}
+        <div style={STYLE_TABS}>
+          <div
+            style={styleTab(tab === 'chat')}
+            title="Change the plan that is already drawn"
+            onClick={() => this.setState({ tab: 'chat' })}
+          >Chat</div>
+          <div
+            style={styleTab(tab === 'build')}
+            title="Start a new floorplan from a brief"
+            onClick={() => this.setState({ tab: 'build' })}
+          >New plan</div>
         </div>
 
-        <div style={STYLE_COMPOSER}>
-          {awaitingScale ? (
-            <div style={{ marginBottom: '8px' }}>
-              <div style={{ ...STYLE_CHIP, backgroundColor: SharedStyle.MATERIAL_COLORS[500].orange }}>
-                How wide is the plan?
-              </div>
-              <div style={{ display: 'flex', gap: '6px' }}>
-                <input
-                  style={{ ...STYLE_TEXTAREA, minHeight: 0, height: '28px', flex: '1 1 auto' }}
-                  type="number"
-                  min="0"
-                  step="0.1"
-                  placeholder="metres"
-                  value={scaleDraft}
-                  onChange={e => this.setState({ scaleDraft: e.target.value })}
-                  onKeyDown={e => {
-                    e.stopPropagation();
-                    if (e.key === 'Enter') { e.preventDefault(); this.submitScale(); }
-                  }}
-                />
-                <button
-                  style={{ ...STYLE_SEND, marginTop: 0, width: 'auto', padding: '5px 12px' }}
-                  onClick={() => this.submitScale()}
-                >Scale</button>
-              </div>
-            </div>
-          ) : null}
-
-          {selectionLabel ? (
-            <div style={STYLE_CHIP}>{`"this" = ${selectionLabel}`}</div>
-          ) : null}
-          <textarea
-            style={STYLE_TEXTAREA}
-            value={draft}
-            placeholder="Describe a change…"
-            disabled={busy}
-            onChange={e => this.setState({ draft: e.target.value })}
-            onKeyDown={this.onKeyDown}
-          />
-          <button style={STYLE_SEND} onClick={this.send} disabled={busy || !draft.trim()}>
-            {busy ? 'Working…' : 'Send'}
-          </button>
-
-          <input
-            ref={ref => { this.fileRef = ref; }}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            style={{ display: 'none' }}
-            onChange={this.onPickImage}
-          />
-          <button
-            style={{
-              ...STYLE_SEND,
-              marginTop: '6px',
-              backgroundColor: SharedStyle.PRIMARY_COLOR.input
-            }}
-            title="Describe a building above, then generate a whole floor from it"
-            disabled={busy || !draft.trim()}
-            onClick={() => this.generate()}
-          >
-            Generate a floorplan from this…
-          </button>
-
-          <button
-            style={{
-              ...STYLE_SEND,
-              marginTop: '6px',
-              backgroundColor: SharedStyle.PRIMARY_COLOR.input
-            }}
-            title="Read a floorplan image and rebuild it as walls and rooms"
-            disabled={busy}
-            onClick={() => this.fileRef && this.fileRef.click()}
-          >
-            Trace a floorplan image…
-          </button>
-        </div>
+        {tab === 'build' ? this.renderBuilder() : this.renderChat()}
       </aside>
     );
   }

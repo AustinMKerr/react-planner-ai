@@ -1,7 +1,10 @@
 import assert from 'assert';
 
-import { generateFloor, resolveProgram, layoutUnit, LIMITS } from '../src/ai/generate';
+import { generateFloor, resolveProgram, layoutUnit, roomKind, LIMITS } from '../src/ai/generate';
 import { looksLikeGeneration } from '../src/ai/intent';
+import {
+  DEFAULT_PROGRAM, normalizeProgram, mergeProgramPatch, programToBrief
+} from '../src/ai/program';
 import { applyOps } from '../src/ai/apply-ops';
 import { buildDigest } from '../src/ai/digest';
 import { emptyState, LAYER } from './fixtures/scenes';
@@ -326,6 +329,138 @@ test('a routed brief actually lays out, so routing is not a dead end', () => {
   const applied = applyOps(emptyState(), r.ops, { layerID: LAYER, maxOps: 1000, mode: 'best_effort' });
   const digest = buildDigest(applied.state, { layerID: LAYER });
   assert.strictEqual(digest.rooms.length, 7, '3 bed + 2 bath + kitchen + living');
+});
+
+/* ------------------------------------------------------------------ */
+section('additional rooms');
+
+test('an office and a dining room are laid out and named', () => {
+  const r = generateFloor({
+    arrangement: 'single',
+    units: [{
+      name: 'Home', count: 1, bedrooms: 2, bathrooms: 1, areaM2: 160,
+      extraRooms: ['Office', 'Dining']
+    }],
+    furnish: true
+  }, { origin: { x: 0, y: 0 } });
+
+  assert.strictEqual(r.ok, true, r.reason);
+
+  const applied = applyOps(emptyState(), r.ops, { layerID: LAYER, maxOps: 1000, mode: 'best_effort' });
+  const names = buildDigest(applied.state, { layerID: LAYER }).rooms.map(x => x.name);
+
+  assert.ok(names.indexOf('Home 1 Office') !== -1, `office missing from ${names}`);
+  assert.ok(names.indexOf('Home 1 Dining') !== -1, `dining missing from ${names}`);
+});
+
+test('an unrecognised room name still gets a room', () => {
+  const r = generateFloor({
+    arrangement: 'single',
+    units: [{ name: 'H', count: 1, bedrooms: 1, bathrooms: 1, areaM2: 120, extraRooms: ['Wine cellar'] }],
+    furnish: false
+  }, { origin: { x: 0, y: 0 } });
+
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.ok(r.ops.some(o => o.op === 'name_room' && o.name === 'H 1 Wine cellar'));
+});
+
+test('room names are classified by keyword, not by an enum', () => {
+  assert.strictEqual(roomKind('Home office'), 'office');
+  assert.strictEqual(roomKind('Walk-in closet'), 'closet');
+  assert.strictEqual(roomKind('Utility'), 'laundry');
+  assert.strictEqual(roomKind('Powder room'), 'bathroom');
+  assert.strictEqual(roomKind('Wine cellar'), 'default');
+});
+
+test('extra rooms are dropped, with a warning, when the unit is too small', () => {
+  const r = generateFloor({
+    arrangement: 'single',
+    units: [{
+      name: 'Tiny', count: 1, bedrooms: 1, bathrooms: 1, areaM2: 30,
+      extraRooms: ['Office', 'Dining', 'Laundry']
+    }],
+    furnish: false
+  }, { origin: { x: 0, y: 0 } });
+
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.ok(r.warnings.some(w => /dropped/i.test(w)), 'said what it could not fit');
+});
+
+/* ------------------------------------------------------------------ */
+section('the program as an editable form');
+
+test('every field has a concrete value, whatever arrives', () => {
+  const p = normalizeProgram({});
+  Object.keys(DEFAULT_PROGRAM).forEach(key => {
+    assert.notStrictEqual(p[key], undefined, `${key} was left blank`);
+  });
+  assert.strictEqual(p.units.length, 1);
+  assert.strictEqual(typeof p.units[0].bedrooms, 'number');
+  assert.ok(Array.isArray(p.units[0].extraRooms));
+});
+
+test('a model area in either unit becomes one number and a unit toggle', () => {
+  const sqft = normalizeProgram({ units: [{ count: 1, bedrooms: 3, bathrooms: 2, areaSqft: 2000 }] });
+  assert.strictEqual(sqft.units[0].area, 2000);
+  assert.strictEqual(sqft.units[0].areaUnit, 'sqft');
+
+  const metric = normalizeProgram({ units: [{ count: 1, bedrooms: 1, bathrooms: 1, areaM2: 85 }] });
+  assert.strictEqual(metric.units[0].area, 85);
+  assert.strictEqual(metric.units[0].areaUnit, 'm2');
+});
+
+test('out-of-range values are pulled into the form\'s own bounds', () => {
+  const p = normalizeProgram({ wallThicknessCm: 900, corridorWidthCm: 5 });
+  assert.strictEqual(p.wallThicknessCm, LIMITS.wallThickness.max);
+  assert.strictEqual(p.corridorWidthCm, LIMITS.corridorWidth.min);
+});
+
+test('a refinement changes only what it names', () => {
+  const before = normalizeProgram({
+    units: [{ name: 'Flat', count: 4, bedrooms: 3, bathrooms: 2, areaSqft: 1500 }],
+    wallThicknessCm: 35,
+    styleNote: 'Brutalist'
+  });
+
+  const after = mergeProgramPatch(before, { message: 'Wider corridors.', corridorWidthCm: 220 });
+
+  assert.strictEqual(after.corridorWidthCm, 220);
+  // Everything the user set by hand survives.
+  assert.strictEqual(after.wallThicknessCm, 35);
+  assert.strictEqual(after.styleNote, 'Brutalist');
+  assert.strictEqual(after.units[0].count, 4);
+  assert.strictEqual(after.units[0].bedrooms, 3);
+  assert.strictEqual(after.units[0].area, 1500);
+});
+
+test('a unit patch keeps the fields it does not mention', () => {
+  const before = normalizeProgram({
+    units: [{ name: 'Flat', count: 4, bedrooms: 3, bathrooms: 2, areaSqft: 1500 }]
+  });
+  const after = mergeProgramPatch(before, { message: 'One more bath.', units: [{ bathrooms: 3 }] });
+
+  assert.strictEqual(after.units[0].bathrooms, 3);
+  assert.strictEqual(after.units[0].name, 'Flat');
+  assert.strictEqual(after.units[0].count, 4);
+  assert.strictEqual(after.units[0].area, 1500);
+});
+
+test('the form round-trips into something the engine can build', () => {
+  const program = normalizeProgram({
+    arrangement: 'corners',
+    units: [{ name: 'Flat', count: 4, bedrooms: 3, bathrooms: 2, areaSqft: 1500, extraRooms: ['Office'] }],
+    core: true
+  });
+
+  const r = generateFloor(programToBrief(program), { origin: { x: 0, y: 0 } });
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.summary.units, 4);
+  assert.ok(r.ops.some(o => o.op === 'name_room' && /Office$/.test(o.name)), 'the office survived');
+});
+
+test('a single unit is never given a core it has nowhere to put', () => {
+  const p = normalizeProgram({ units: [{ count: 1, bedrooms: 2, bathrooms: 1 }], core: true });
+  assert.strictEqual(p.core, false);
 });
 
 /* ------------------------------------------------------------------ */
