@@ -6,6 +6,7 @@ const express = require('express');
 
 const aiRouter = require('./routes/ai-edit');
 const aiTraceRouter = require('./routes/ai-trace');
+const aiGenerateRouter = require('./routes/ai-generate');
 
 const DIST_DIR = path.join(__dirname, '..', 'demo', 'dist');
 const INDEX_HTML = path.join(DIST_DIR, 'index.html');
@@ -38,6 +39,7 @@ app.get('/healthz', (req, res) => {
 
 // Mounted before the static handler so no built file can shadow an API route.
 app.use('/api/ai', aiTraceRouter);
+app.use('/api/ai', aiGenerateRouter);
 app.use('/api/ai', aiRouter);
 
 // Anything else under /api is a client mistake, not an SPA route.

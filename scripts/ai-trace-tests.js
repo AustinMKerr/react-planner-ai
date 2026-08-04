@@ -3,6 +3,7 @@ import assert from 'assert';
 import { traceToOps, resolveScale, buildCoordinateSnapper } from '../src/ai/trace';
 import { applyOps } from '../src/ai/apply-ops';
 import { buildDigest } from '../src/ai/digest';
+import { MAX_OPS } from '../shared/ops-schema';
 import { emptyState, LAYER } from './fixtures/scenes';
 
 /*
@@ -281,11 +282,19 @@ test('a whole traced plan is one undo step', () => {
   assert.strictEqual(applied.state.sceneHistory, before.sceneHistory);
 });
 
-test('the op cap still protects the chat path', () => {
-  const many = new Array(30).fill({ op: 'delete', target: 'nope' });
+test('the chat cap still applies when the trace ceiling is not passed', () => {
+  // Tracing raises the ceiling for itself only; an ordinary chat batch is still
+  // bounded, so a runaway response cannot rewrite the whole plan in one go.
+  const many = new Array(MAX_OPS + 1).fill({ op: 'delete', target: 'nope' });
+
   const chat = applyOps(emptyState(), many, { layerID: LAYER });
   assert.strictEqual(chat.ok, false);
   assert.ok(/too many operations/.test(chat.results[0].message), chat.results[0].message);
+
+  // The same batch is allowed through when the trace path raises the ceiling —
+  // it then fails on its own merits (an unknown target), not on the cap.
+  const traced = applyOps(emptyState(), many, { layerID: LAYER, maxOps: 500 });
+  assert.ok(!/too many operations/.test(traced.results[0].message), traced.results[0].message);
 });
 
 /* ------------------------------------------------------------------ */

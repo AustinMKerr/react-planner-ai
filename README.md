@@ -4,10 +4,21 @@
 
 **This fork adds two things:**
 
-- **A Gemini assistant** that edits the plan from plain language — *"move this bedroom to the
-  other corner"*, *"add a desk against the north wall"*. It emits small **edit operations**
-  that are validated and merged into the existing plan; it is never trusted to regenerate the
-  scene JSON. One prompt is one undo step. See [docs/AI_ASSISTANT.md](docs/AI_ASSISTANT.md).
+- **A Gemini assistant** in a chat drawer, which does three jobs from the same box:
+
+  - **Edits the plan** from plain language — *"move this bedroom to the other corner"*,
+    *"add a desk against the north wall"*.
+  - **Generates a whole floor** from a brief — *"3 bed 2 bath, 2000 sqft"*, *"four 1500 sqft
+    units, one per corner, central lift core"*. The brief fills in a form of real, editable
+    values — units, bedrooms, bathrooms, additional rooms, wall thickness, corridor width,
+    door and window types — which you can then adjust by hand or by asking. The model
+    returns a program; the geometry is computed, so room sizes, wall thicknesses and
+    corridors are enforced rather than guessed.
+  - **Traces an uploaded floorplan or rendering** into real walls, rooms and openings.
+
+  In all three cases the model emits small **operations** that are validated and merged into
+  the existing plan; it is never trusted to regenerate the scene JSON. One prompt is one undo
+  step. See [docs/AI_ASSISTANT.md](docs/AI_ASSISTANT.md).
 - **A one-service Render deployment** — Express serves the built SPA and hosts the AI
   endpoint, so the API key stays server-side. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
@@ -16,7 +27,7 @@ cp .env.example .env    # add GEMINI_API_KEY
 npm install
 npm run start-server    # API + static on :3000
 npm start               # dev server on :9000, proxies /api
-npm run test-ai         # 36 headless tests for the edit engine
+npm test                # 93 headless tests: edit engine, tracing, generation
 ```
 
 [![npm][npm_label]][npm_link]

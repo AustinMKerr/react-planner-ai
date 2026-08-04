@@ -2,6 +2,7 @@
 
 const { RESPONSE_SCHEMA, MAX_OPS, expandOps } = require('../shared/ops-schema');
 const { TRACE_SCHEMA, expandDescription } = require('../shared/trace-schema');
+const { PROGRAM_SCHEMA, PROGRAM_PATCH_SCHEMA } = require('../shared/program-schema');
 
 const DEFAULT_MODEL = 'gemini-2.5-flash';
 const DEFAULT_TIMEOUT_MS = 45000;
@@ -91,11 +92,28 @@ plain language; you translate it into a short list of edit OPERATIONS.
    change something. The application already holds the plan and merges your ops into it.
 2. Only use ids that appear in the scene digest you are given. Never invent an id.
 3. Only use catalog types listed in \`catalog\` in the digest. If the user asks for furniture
-   that does not exist in the catalog, say so in \`message\` and return an empty \`ops\` array,
-   or offer the closest available type and use that.
+   that does not exist in the catalog, substitute the closest type that does and name the
+   substitution in \`message\`. Returning nothing is the last resort, for when the catalog
+   holds nothing remotely like it.
 4. Emit at most ${MAX_OPS} operations. Prefer the fewest that accomplish the request.
-5. If the request is ambiguous, or refers to something you cannot identify, return
-   \`ops: []\` and ask a specific clarifying question in \`message\`. Never guess destructively.
+   If a request genuinely needs more than that — "lay out a whole floor of flats" — do NOT
+   silently return a fragment. Build a coherent PART of it (say, the shell and two of the
+   four units), and end \`message\` by saying exactly what you did and what remains, inviting
+   the user to say "continue". They can, and you will see your own work in the next digest.
+5. DO THE WORK. An under-specified request is not an ambiguous one: "3 bed 2 bath, 2000
+   sqft" is a perfectly clear instruction that happens to leave the room sizes to you, so
+   choose conventional ones, build it, and state what you assumed in one sentence of
+   \`message\`. The user corrects an assumption in one sentence, and every reply is a single
+   undo, so guessing costs them almost nothing while a question costs them a whole turn.
+
+   Ask only when a question is genuinely the shorter path: the request names something that
+   is not in the digest and has no reasonable reading, or two readings would BOTH change the
+   plan substantially and you cannot tell which was meant. "Ambiguous" means that. It does
+   not mean "they did not give me every dimension".
+
+   Never reply that you are unable to do something the operations below can express. If a
+   request is larger than one reply, rule 4 applies — build part of it. A fragment plus an
+   offer to continue beats a refusal every time.
 6. Only the currently selected layer exists for you. There are no layer operations.
 
 ## Coordinates — read carefully, this is the most common mistake
@@ -107,7 +125,10 @@ plain language; you translate it into a short list of edit OPERATIONS.
 - \`viewport\` is the region the user is currently looking at. When you create
   something and nothing else fixes its position — an empty plan, or "add a
   bedroom" with no reference point — put it inside \`viewport\`, or it will be
-  created off screen. Never default to placing things near 0,0.
+  created off screen. Never default to placing things near 0,0. You can set
+  \`anchorRef:"viewport"\` to say this directly, or read the numbers from the
+  digest and use explicit coordinates, which is usually better when laying out
+  several rooms that have to line up.
 - \`rotation\` is in degrees, positive is COUNTER-CLOCKWISE, and 0 means the element's
   as-drawn orientation.
 
@@ -127,8 +148,8 @@ Only ever set the fields an operation actually needs; leave the rest out entirel
 
 You decide WHAT the user means. The application computes WHERE.
 
-Prefer an anchor over raw coordinates. \`anchorRef\` is "scene" (the whole floorplan), a room
-id, or "room:<name>". \`anchorPlace\` is a compass point on that reference's bounding box:
+Prefer an anchor over raw coordinates. \`anchorRef\` is "scene" (the whole floorplan),
+"viewport" (what the user is looking at), a room id, or "room:<name>". \`anchorPlace\` is a compass point on that reference's bounding box:
 nw, n, ne, w, center, e, sw, s, se. \`anchorAlign\` is "inside" (default, keeps the thing
 within the reference) or "outside" (centres it on the point). \`anchorMargin\` is a gap in cm.
 
@@ -526,4 +547,188 @@ async function requestTrace({ image, catalog, hint, imageWidth, imageHeight }) {
   throw err;
 }
 
-module.exports = { requestEdit, requestTrace, SYSTEM_INSTRUCTION, TRACE_INSTRUCTION, DEFAULT_MODEL };
+
+/* ------------------------------------------------------------------ *
+ * Floorplan generation
+ * ------------------------------------------------------------------ */
+
+const PROGRAM_INSTRUCTION = `
+You are an architect taking a brief. The user describes a building; you return the PROGRAM
+for one floor of it. A layout engine then draws it.
+
+## What you return, and what you do not
+
+You return counts, sizes and an arrangement — how many units, how many bedrooms and
+bathrooms each has, roughly how big, how they sit on the floor. You do NOT return
+coordinates, rooms, walls or geometry of any kind. The engine places everything, enforcing
+minimum room sizes, wall thicknesses, corridor widths and alignment, so your numbers only
+have to be sensible, not exact.
+
+## Reading the brief
+
+- "four units each occupying their own corner" -> arrangement "corners", one unit type with
+  count 4.
+- "a row of studios" -> arrangement "row".
+- "flats either side of a corridor" -> arrangement "double-loaded".
+- A single home or apartment -> arrangement "single", count 1, and core false.
+
+If the user gives an area per unit, pass it through as areaSqft or areaM2 — whichever unit
+they used. If they say nothing about size, leave it out and a sensible default is applied.
+
+## Rooms
+
+Every unit gets its bedrooms and bathrooms plus a kitchen and a living space; you do not ask
+for those. \`extraRooms\` is for anything else the brief names — "office", "dining", "laundry",
+"walk-in closet", "pantry", "entry" — as a flat list of names, repeated if there are two.
+Leave it out when the brief names none. Do not put a bedroom, bathroom, kitchen or living
+room in it; those are counted fields.
+
+Set core true when there are several units and they need shared access (lifts, stairs); the
+engine puts it at the centre with circulation to each unit.
+
+Set bedroomsAlongOneSide true when the brief groups the bedrooms together — "three beds all
+along one side" — which is also the sensible default for a flat.
+
+## Style
+
+wallThicknessCm, corridorWidthCm, doorType, windowType and floorTexture are the style
+handles. Only use door/window/texture names that appear in the catalog you were given.
+"Modern and minimalist" means thin walls and generous circulation; a traditional or
+institutional brief means thicker walls. Put anything you cannot express in styleNote.
+
+## Be honest
+
+If the brief is too vague to build — no idea how many units, or what they contain — return a
+single unit with your best reading and say plainly in \`message\` what you assumed, so the
+user can correct it in one sentence.
+`.trim();
+
+/*
+ * Refining a program the user is already looking at.
+ *
+ * A full re-read would be the easy implementation and the wrong one: the form
+ * on screen holds decisions the user made by hand, and a brief that never
+ * mentioned wall thickness would quietly reset it. So a refinement returns only
+ * the fields it means to change, exactly as an edit against a plan returns only
+ * the operations it means to perform.
+ */
+const PROGRAM_PATCH_INSTRUCTION = `
+You are adjusting a building program a user is editing in a form. You are given the CURRENT
+program and one instruction. You return ONLY the fields that instruction changes.
+
+- Omit every field the instruction does not touch. Omitted means "leave as it is". Returning
+  a field with its existing value is harmless but pointless; returning a field the user did
+  not ask about is a bug, because it overwrites a choice they made by hand.
+- \`units\` is the exception: if any unit changes, return the WHOLE units array with your
+  change applied, since there is no way to address one unit on its own.
+- \`message\` is required. One sentence, saying what you changed. If the instruction asks for
+  something you cannot express in these fields — a room shape, a specific wall, a view — say
+  so there and change nothing, because the chat panel edits the drawn plan and this form
+  does not.
+- Never invent a new arrangement, door type, window type or texture that is not offered.
+
+The field meanings are the same as when the program was first written:
+
+${PROGRAM_INSTRUCTION}
+`.trim();
+
+async function callProgramOnce({ prompt, catalog, program, signal, model }) {
+  const ai = await getClient();
+  const refining = !!program;
+
+  const parts = [{ text: 'CATALOG (the only types that exist):\n' + JSON.stringify(catalog || {}) }];
+  if (refining) parts.push({ text: 'CURRENT PROGRAM:\n' + JSON.stringify(program) });
+  parts.push({ text: (refining ? 'INSTRUCTION:\n' : 'BRIEF:\n') + prompt });
+
+  const response = await ai.models.generateContent({
+    model,
+    contents: [{ role: 'user', parts }],
+    config: {
+      systemInstruction: refining ? PROGRAM_PATCH_INSTRUCTION : PROGRAM_INSTRUCTION,
+      responseMimeType: 'application/json',
+      responseSchema: schemaSupported
+        ? (refining ? PROGRAM_PATCH_SCHEMA : PROGRAM_SCHEMA)
+        : undefined,
+      temperature: 0.2,
+      abortSignal: signal
+    }
+  });
+
+  const text = typeof response.text === 'string' ? response.text : String(response.text || '');
+  if (!text.trim()) {
+    const err = new Error('Model returned an empty response');
+    err.code = 'empty_response';
+    throw err;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    const err = new Error('Model returned malformed JSON');
+    err.code = 'bad_json';
+    err.raw = text.slice(0, 500);
+    throw err;
+  }
+
+  // A refinement is a patch, and the client merges it into what is on screen;
+  // labelling it here means the client never has to guess which it asked for.
+  return { program: parsed, patch: refining, model, usage: response.usageMetadata };
+}
+
+/**
+ * Turn a plain-language brief into a building program.
+ *
+ * With `program` given, the prompt is read as an adjustment to it and the
+ * result is a PATCH — only the fields that changed.
+ */
+async function requestProgram({ prompt, catalog, program }) {
+  const timeoutMs = Number(process.env.AI_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
+
+  const attempt = async model => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await callProgramOnce({ prompt, catalog, program, signal: controller.signal, model });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const candidates = modelCandidates();
+  let lastError;
+
+  for (const model of candidates) {
+    try {
+      const result = await attempt(model);
+      resolvedModel = model;
+      return result;
+    } catch (err) {
+      lastError = err;
+      if (isSchemaTooComplex(err) && schemaSupported) {
+        schemaSupported = false;
+        try {
+          const result = await attempt(model);
+          resolvedModel = model;
+          return result;
+        } catch (retryErr) {
+          lastError = retryErr;
+          if (isUnknownModel(retryErr)) continue;
+          throw retryErr;
+        }
+      }
+      if (isUnknownModel(err)) continue;
+      throw err;
+    }
+  }
+
+  const err = new Error(`No usable Gemini model. Tried: ${candidates.join(', ')}.`);
+  err.code = 'no_model';
+  throw err;
+}
+
+module.exports = {
+  requestEdit, requestTrace, requestProgram,
+  SYSTEM_INSTRUCTION, TRACE_INSTRUCTION, PROGRAM_INSTRUCTION, PROGRAM_PATCH_INSTRUCTION,
+  DEFAULT_MODEL
+};

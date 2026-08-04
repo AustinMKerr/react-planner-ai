@@ -133,6 +133,51 @@ export function requestTrace({ image, imageWidth, imageHeight, catalog, hint }) 
     });
 }
 
+
+/**
+ * Turn a plain-language brief into a building program. The layout itself is
+ * computed locally by `generate.js`, so parameters can be adjusted and redrawn
+ * without another model call.
+ */
+export function requestProgram({ prompt, catalog, program }) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
+
+  return fetch(`${apiBase()}/api/ai/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt, catalog, program }),
+    signal: controller ? controller.signal : undefined
+  })
+    .then(response =>
+      response.json().catch(() => ({})).then(body => {
+        if (!response.ok) {
+          const err = (body && body.error) || {};
+          throw AIRequestError(
+            err.code || 'http_error',
+            err.message || `Request failed (${response.status}).`,
+            response.status
+          );
+        }
+        return body;
+      })
+    )
+    .catch(err => {
+      if (isAIRequestError(err)) throw err;
+      if (err && err.name === 'AbortError') {
+        throw AIRequestError('timeout', 'Working out the layout took too long.');
+      }
+      throw AIRequestError('network', 'Could not reach the assistant. Is the server running?');
+    })
+    .then(result => {
+      if (timer) clearTimeout(timer);
+      return result;
+    }, err => {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+}
+
 /**
  * Read a File into the shape the trace endpoint wants, along with its pixel
  * dimensions — the model is told the pixel space it is working in.

@@ -23,7 +23,8 @@
     "verify-dist": "node scripts/dist-stamp.js verify",
     "test-ai": "cross-env BABEL_ENV=commonjs babel-node scripts/ai-op-tests.js",
     "test-trace": "cross-env BABEL_ENV=commonjs babel-node scripts/ai-trace-tests.js",
-    "test": "npm run test-ai && npm run test-trace"
+    "test-generate": "cross-env BABEL_ENV=commonjs babel-node scripts/ai-generate-tests.js",
+    "test": "npm run test-ai && npm run test-trace && npm run test-generate"
   },
   "engines": {
     "node": ">=20 <23"

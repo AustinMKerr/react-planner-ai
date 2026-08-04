@@ -17,6 +17,7 @@ const { OP_NAMES, PLACES, SIDES, MOVE_ROOM_MODES, MAX_OPS } = require('./ops-sch
 
 const SELECTED = 'selected';
 const ROOM_PREFIX = 'room:';
+const ROOM_AT_PREFIX = 'room@';
 
 const isNum = v => typeof v === 'number' && isFinite(v);
 const isPoint = v => v && typeof v === 'object' && isNum(v.x) && isNum(v.y);
@@ -112,6 +113,16 @@ function resolveTargetRef(ref, ix, expectedKind) {
     return { error: `the current selection contains no ${expectedKind || 'usable element'}` };
   }
 
+  // "room@X,Y" — whichever room encloses that point. Generated layouts use this
+  // so an opening never depends on a name having been applied yet.
+  if (ref.indexOf(ROOM_AT_PREFIX) === 0) {
+    const parts = ref.slice(ROOM_AT_PREFIX.length).split(',');
+    const x = Number(parts[0]);
+    const y = Number(parts[1]);
+    if (!isNum(x) || !isNum(y)) return { error: `malformed point reference "${ref}"` };
+    return { kind: 'room', at: { x, y } };
+  }
+
   if (ref.toLowerCase().indexOf(ROOM_PREFIX) === 0) {
     const name = ref.slice(ROOM_PREFIX.length).trim().toLowerCase();
     if (!ix.roomsByName.has(name)) return { error: `no room named "${ref.slice(ROOM_PREFIX.length)}"` };
@@ -129,7 +140,10 @@ function resolveTargetRef(ref, ix, expectedKind) {
 }
 
 function checkAnchorRef(anchor, ix) {
-  if (anchor.ref === 'scene') return null;
+  // "viewport" is what the user is currently looking at. It matters most on an
+  // empty plan, where "scene" has no extent and anything placed relative to it
+  // lands off screen.
+  if (anchor.ref === 'scene' || anchor.ref === 'viewport') return null;
   const r = resolveTargetRef(anchor.ref, ix, 'room');
   return r.error ? `anchor.ref: ${r.error}` : null;
 }
@@ -287,6 +301,11 @@ function validateOne(op, ix) {
       break;
     }
 
+    case 'name_room':
+      if (!isPoint(op.at)) push('name_room requires at {x, y}');
+      if (!isStr(op.name)) push('name_room requires name');
+      break;
+
     case 'duplicate':
       needTarget('item');
       if (!isPoint(op.at) && !isDelta(op.by)) push('duplicate requires at or by');
@@ -329,6 +348,7 @@ function validateOps(ops, digest) {
 }
 
 module.exports = {
+  ROOM_AT_PREFIX,
   validateOps,
   indexDigest,
   resolveTargetRef,
