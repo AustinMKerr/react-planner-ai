@@ -7,6 +7,7 @@ import { buildDigest, buildCatalogSummary, visibleRect } from '../../ai/digest';
 import { applyOps } from '../../ai/apply-ops';
 import { traceToOps } from '../../ai/trace';
 import { generateFloor } from '../../ai/generate';
+import { looksLikeGeneration } from '../../ai/intent';
 import { requestEdit, requestTrace, requestProgram, readImageFile } from '../../ai/client';
 
 /**
@@ -429,11 +430,15 @@ export default class AIPanel extends Component {
    * wall thicknesses and corridor widths. That split is why the output is
    * coherent: the arithmetic never depends on the model.
    */
-  generate() {
-    const brief = this.state.draft.trim();
+  generate(options) {
+    const opts = options || {};
+    const brief = typeof opts.brief === 'string' ? opts.brief.trim() : this.state.draft.trim();
     if (!brief || this.state.busy) return;
 
-    this.push({ role: 'user', text: `🏢 Generate a floorplan: ${brief}` });
+    // When the chat box routed here the prompt is already in the transcript as
+    // the user typed it; re-pushing it with a banner would read as if they had
+    // said something they did not.
+    if (!opts.echoed) this.push({ role: 'user', text: `🏢 Generate a floorplan: ${brief}` });
     this.setState({ draft: '', busy: true, pending: null, awaitingScale: null });
 
     requestProgram({
@@ -445,6 +450,10 @@ export default class AIPanel extends Component {
         const laid = generateFloor(program, { origin: this.traceOrigin() });
 
         if (!laid.ok) {
+          // A routed prompt was only guessed to be a build request, so a
+          // failure here must not be a dead end: hand it to the edit path,
+          // which will do something with it rather than nothing.
+          if (opts.routed) return this.sendEdit(brief);
           this.push({
             role: 'assistant',
             error: true,
@@ -465,6 +474,7 @@ export default class AIPanel extends Component {
         })();
 
         if (!dry.results.some(r => r.status === 'ok')) {
+          if (opts.routed) return this.sendEdit(brief);
           this.push({
             role: 'assistant',
             error: true,
@@ -478,9 +488,14 @@ export default class AIPanel extends Component {
         const s = laid.summary;
         const size = `${(s.footprint.width / 100).toFixed(1)}m × ${(s.footprint.height / 100).toFixed(1)}m`;
 
+        // Say out loud that a sentence in the chat box became a whole building,
+        // and that it costs one keystroke to take back.
+        const routed = opts.routed ? 'Read that as a plan to build, so here it is. ' : '';
+
         this.push({
           role: 'assistant',
           text:
+            routed +
             `${program.message || 'Here is the floor.'} ` +
             `${s.units} unit${s.units === 1 ? '' : 's'}, ${s.rooms} rooms, ${size} overall — ` +
             `${s.arrangement} arrangement, ${s.wallThickness}cm walls` +
@@ -513,19 +528,30 @@ export default class AIPanel extends Component {
       });
   }
 
+  /**
+   * A message in the chat box.
+   *
+   * Two engines sit behind this one input. Most sentences are edits against the
+   * plan that already exists, but "3 bed 2 bath, 2000 sqft" is a building to be
+   * built, and the edit path has no way to build one — asked directly, it used
+   * to reply that it could not, which is true of that path and false of the
+   * application. So the routing decision happens here, before anything is sent.
+   */
   send() {
     const prompt = this.state.draft.trim();
     if (!prompt || this.state.busy) return;
 
-    const { state } = this.props;
     const selectionLabel = this.currentSelectionLabel();
+    const building = looksLikeGeneration(prompt, { hasSelection: !!selectionLabel });
 
     // Cheap client-side guard: a SHORT opening line like "move this over there"
     // with nothing selected is unanswerable, so asking here is instant and free.
     // Anything longer is a real brief and goes to the model untouched, as does
     // anything once there is history to resolve the referent against.
+    // A build request outranks it: "make this 3 bed 2 bath" points at nothing,
+    // it describes what to build.
     const isShort = prompt.split(/\s+/).length <= DEICTIC_MAX_WORDS;
-    if (isShort && DEICTIC.test(prompt) && !selectionLabel && this.state.messages.length === 0) {
+    if (!building && isShort && DEICTIC.test(prompt) && !selectionLabel && this.state.messages.length === 0) {
       this.push({ role: 'user', text: prompt });
       this.push({
         role: 'assistant',
@@ -538,13 +564,33 @@ export default class AIPanel extends Component {
       return;
     }
 
-    const digest = buildDigest(state);
-    const history = this.state.messages
+    this.push({ role: 'user', text: prompt });
+    this.setState({ draft: '' });
+
+    if (building) {
+      this.generate({ brief: prompt, echoed: true, routed: true });
+      return;
+    }
+
+    this.sendEdit(prompt);
+  }
+
+  /** Merge a change into the plan that already exists. */
+  sendEdit(prompt) {
+    // `push` is asynchronous, so this prompt may or may not already be in
+    // `messages` depending on the path in. Drop it either way — the request
+    // carries it as `prompt`, and repeating it as history invites the model to
+    // answer the previous turn.
+    const prior = this.state.messages.slice();
+    const last = prior[prior.length - 1];
+    if (last && last.role === 'user' && last.text === prompt) prior.pop();
+
+    const digest = buildDigest(this.props.state);
+    const history = prior
       .slice(-HISTORY_TURNS)
       .map(m => ({ role: m.role === 'user' ? 'user' : 'model', text: m.text }));
 
-    this.push({ role: 'user', text: prompt });
-    this.setState({ draft: '', busy: true, pending: null });
+    this.setState({ busy: true, pending: null });
 
     requestEdit({ prompt, digest, history })
       .then(response => {

@@ -1,6 +1,7 @@
 import assert from 'assert';
 
 import { generateFloor, resolveProgram, layoutUnit, LIMITS } from '../src/ai/generate';
+import { looksLikeGeneration } from '../src/ai/intent';
 import { applyOps } from '../src/ai/apply-ops';
 import { buildDigest } from '../src/ai/digest';
 import { emptyState, LAYER } from './fixtures/scenes';
@@ -260,6 +261,71 @@ test('the summary reports the real footprint, so the brief can be checked', () =
   assert.strictEqual(r.summary.arrangement, 'corners');
   assert.ok(r.summary.footprint.width > 2000, 'a four-unit floor is more than 20m across');
   assert.strictEqual(r.summary.wallThickness, LIMITS.wallThickness.default);
+});
+
+/* ------------------------------------------------------------------ */
+section('routing — a brief typed into the chat box reaches the generator');
+
+/*
+ * The bug these cover: "3 BED 2 BATH. DO 2000 SQFT" went to the edit path,
+ * which cannot lay out a dwelling, and came back as "I can't generate a full
+ * 3-bedroom, 2-bathroom floorplan layout automatically." The request was fine.
+ * The routing was not.
+ */
+
+const BUILDS = [
+  '3 BED 2 BATH. DO 2000 SQFT',
+  '3 bed 2 bath',
+  'two bedroom one bathroom apartment',
+  '4 units, 3 beds and 2 baths each, central lift core',
+  'generate a floorplan',
+  'design a small house for me',
+  'i need a studio apartment, 450 sqft',
+  'make this 3 bed 2 bath',
+  'new 1500 square foot home'
+];
+
+const EDITS = [
+  'move this bedroom to the other corner',
+  'add a sofa against the west wall',
+  'make the bedroom 2 metres wider',
+  'put a window on the north wall',
+  'delete the kitchen island',
+  'rotate the bed 90 degrees',
+  'add 2 chairs to the dining table',
+  'rename the area to Office',
+  'what is the total floor area?'
+];
+
+BUILDS.forEach(prompt => {
+  test(`builds: "${prompt}"`, () => {
+    assert.strictEqual(looksLikeGeneration(prompt), true);
+  });
+});
+
+EDITS.forEach(prompt => {
+  test(`edits: "${prompt}"`, () => {
+    assert.strictEqual(looksLikeGeneration(prompt), false);
+  });
+});
+
+test('a selected element always means an edit, whatever the wording', () => {
+  assert.strictEqual(looksLikeGeneration('3 bed 2 bath', { hasSelection: true }), false);
+});
+
+test('a routed brief actually lays out, so routing is not a dead end', () => {
+  // What the model would plausibly return for "3 bed 2 bath, 2000 sqft" — the
+  // point being that the far end of the route produces a real floor.
+  const r = generateFloor({
+    arrangement: 'single',
+    units: [{ name: 'Home', count: 1, bedrooms: 3, bathrooms: 2, areaSqft: 2000 }],
+    furnish: true
+  }, { origin: { x: 0, y: 0 } });
+
+  assert.strictEqual(r.ok, true, r.reason);
+  const applied = applyOps(emptyState(), r.ops, { layerID: LAYER, maxOps: 1000, mode: 'best_effort' });
+  const digest = buildDigest(applied.state, { layerID: LAYER });
+  assert.strictEqual(digest.rooms.length, 7, '3 bed + 2 bath + kitchen + living');
 });
 
 /* ------------------------------------------------------------------ */

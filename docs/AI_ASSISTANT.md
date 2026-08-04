@@ -144,6 +144,7 @@ elements `require` images through webpack loaders).
 
 **Generate a floorplan from this…** takes a brief in the composer — *"four 1500 sqft units,
 one per corner, 3 beds and 2 baths each, central lift core"* — and lays out a whole floor.
+Typing a brief straight into the chat box works too; see *Routing* below.
 
 Same split as everything else, and for the same reason. The model returns a **program**
 (`shared/program-schema.js`): how many units, how many bedrooms and bathrooms, roughly how
@@ -154,6 +155,42 @@ A model asked directly for ~110 room rectangles drifts — rooms overlap by a fe
 centimetres, corridors pinch to nothing, bedrooms come out 1.4 m wide. Those are precisely
 the failures that make a plan useless, and precisely what a few dozen lines of arithmetic
 prevent.
+
+### Routing: one box, two engines
+
+The button is not the only way in, because nobody looks for a button when there is a text
+box right there. `src/ai/intent.js` decides, before anything is sent, whether a message is a
+building to be built or a change to an existing plan, and `send()` routes it accordingly.
+
+This was a real failure, not a hypothetical one. *"3 BED 2 BATH. DO 2000 SQFT"* went to the
+edit path, which has no operation that lays out a dwelling, and came back as *"I can't
+generate a full 3-bedroom, 2-bathroom floorplan layout automatically."* That was true of
+that path and false of the application.
+
+The rules are small and deliberate. Any verb that only makes sense against something already
+drawn — *move*, *resize*, *delete*, *rename* — settles it as an edit immediately, as does
+having something selected. Otherwise bedroom counts, bathroom counts, unit counts and floor
+areas each score a point, naming a whole dwelling to create scores two, and two points
+routes to the generator. *add* and *put* are pointedly **not** edit verbs: *"add a 2 bed unit"*
+is a build request, and *"add a sofa"* scores nothing else so it routes to edits anyway.
+
+A rule set will get it wrong sometimes, so being wrong is made cheap. A false negative meets
+an edit path that now assumes defaults instead of asking. A false positive falls back to the
+edit path automatically when the layout fails, so the user never hits a dead end — and if it
+succeeds anyway, it is still one Ctrl+Z. Every prompt above is a test in
+`scripts/ai-generate-tests.js`.
+
+### Under-specified is not ambiguous
+
+The other half of that failure was the system instruction, which told the model to ask a
+clarifying question whenever a request was ambiguous. It read *under-specified* as
+*ambiguous* and asked instead of acting.
+
+It now assumes conventional values, does the work, and states the assumption in one sentence.
+The arithmetic favours it: correcting a wrong assumption costs the user one sentence, and
+every reply is a single undo, whereas a question costs a whole turn before anything exists to
+react to. Questions are reserved for requests naming something not in the digest, or two
+readings that would both change the plan substantially.
 
 ### Hard parameters
 
