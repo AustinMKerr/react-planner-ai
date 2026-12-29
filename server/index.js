@@ -1,85 +1,107 @@
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
-const express = require('express');
-
-const aiRouter = require('./routes/ai-edit');
-const aiTraceRouter = require('./routes/ai-trace');
-const aiGenerateRouter = require('./routes/ai-generate');
-
-const DIST_DIR = path.join(__dirname, '..', 'demo', 'dist');
-const INDEX_HTML = path.join(DIST_DIR, 'index.html');
-const PORT = process.env.PORT || 3000;
-
-const pkg = require('../package.json');
-
-const app = express();
-
-app.disable('x-powered-by');
-
-// Blueprint images are base64 in the body, so that route needs a far larger
-// ceiling than the chat one. Keep them separate rather than raising both.
-app.use('/api/ai/trace', express.json({ limit: '12mb' }));
-app.use(express.json({ limit: '256kb' }));
-
 /*
- * Health check. Always 200 so a missing API key reports "degraded" instead of
- * putting the service into a crash loop — Render's probe should tell us the
- * process is up, and the payload tells us whether it is actually useful.
+ * Remote MCP server for floor plans: New Era's tools, with every project in cloud storage.
+ *
+ * It keeps no MCP sessions. Each call names its project, so a restart, a second chat or a
+ * client that reconnects between messages all find the same plan.
+ *
+ * Settings: MCP_KEY, STORE_URL, STORE_TOKEN, PORT.
  */
-app.get('/healthz', (req, res) => {
-  res.json({
-    ok: true,
-    version: pkg.version,
-    hasKey: Boolean(process.env.GEMINI_API_KEY),
-    hasBundle: fs.existsSync(INDEX_HTML)
-  });
-});
 
-// Mounted before the static handler so no built file can shadow an API route.
-app.use('/api/ai', aiTraceRouter);
-app.use('/api/ai', aiGenerateRouter);
-app.use('/api/ai', aiRouter);
+const crypto = require('crypto');
+const http = require('http');
+const { Engine } = require('./engine');
+const { Projects } = require('./projects');
+const { Store } = require('./store');
+const { Tools, INSTRUCTIONS } = require('./tools');
 
-// Anything else under /api is a client mistake, not an SPA route.
-app.use('/api', (req, res) => {
-  res.status(404).json({ error: { code: 'not_found', message: `No such endpoint: ${req.originalUrl}` } });
-});
+const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const MAX_BODY = 4 * 1024 * 1024;
 
-/*
- * Bundle filenames are content-hashed ([chunkhash].[name].js), so they can be
- * cached hard. index.html is not hashed and must not be.
- */
-app.use(express.static(DIST_DIR, { maxAge: '1y', index: false }));
-
-app.get('*', (req, res) => {
-  if (!fs.existsSync(INDEX_HTML)) {
-    return res.status(503).type('text/plain').send(
-      'The front-end bundle is missing. Run `npm run build-demo` (with ' +
-      'NODE_OPTIONS=--openssl-legacy-provider on Node >= 17) before starting the server.'
-    );
+for (const name of ['MCP_KEY', 'STORE_URL', 'STORE_TOKEN']) {
+  if (!process.env[name]) {
+    console.error(`${name} is not set.`);
+    process.exit(1);
   }
-  res.set('Cache-Control', 'no-cache');
-  res.sendFile(INDEX_HTML);
-});
-
-app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
-  console.error('[server] unhandled error:', err);
-  if (res.headersSent) return;
-  res.status(500).json({ error: { code: 'internal', message: 'Internal server error' } });
-});
-
-if (!process.env.GEMINI_API_KEY) {
-  console.warn('[server] GEMINI_API_KEY is not set — /api/ai/edit will return 503.');
 }
 
-if (!fs.existsSync(INDEX_HTML)) {
-  console.error(`[server] No front-end bundle at ${INDEX_HTML}. Serving /healthz only.`);
+const sha = value => crypto.createHash('sha256').update(value).digest();
+const KEY = sha(process.env.MCP_KEY);
+
+function authorized(request, url) {
+  const bearer = (request.headers.authorization || '').replace(/^Bearer /, '');
+  return [bearer, url.searchParams.get('key') || ''].some(given => crypto.timingSafeEqual(sha(given), KEY));
 }
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`[server] listening on 0.0.0.0:${PORT}`);
-});
+async function readBody(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY) return null;
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks)); } catch (e) { return null; }
+}
 
-module.exports = app;
+function reply(response, status, body) {
+  response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  response.end(body === undefined ? undefined : JSON.stringify(body));
+}
+
+async function answer(tools, { method, params = {} }) {
+  switch (method) {
+    case 'initialize':
+      return {
+        protocolVersion: PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS[0],
+        capabilities: { tools: {} },
+        serverInfo: { name: 'floorplans', title: 'Floor plans', version: '1.0.0' },
+        instructions: INSTRUCTIONS
+      };
+    case 'ping': return {};
+    case 'tools/list': return { tools: tools.list };
+    case 'tools/call': return tools.call(params.name, params.arguments || {});
+    default: return null;
+  }
+}
+
+async function main() {
+  const probe = await new Engine().start();
+  const { tools: engineTools } = await probe.request('tools/list', {});
+  probe.stop();
+
+  const store = new Store(process.env.STORE_URL, process.env.STORE_TOKEN);
+  const projects = new Projects(store);
+  const tools = new Tools(projects, store, engineTools);
+
+  const server = http.createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url, 'http://localhost');
+      if (url.pathname === '/healthz') return reply(response, 200, { ok: true });
+      if (url.pathname !== '/mcp') return reply(response, 404, { error: 'not found' });
+      if (!authorized(request, url)) return reply(response, 401, { error: 'missing or wrong key' });
+      if (request.method !== 'POST') return reply(response, 405, { error: 'POST only' });
+
+      const message = await readBody(request);
+      if (!message || typeof message.method !== 'string') {
+        return reply(response, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'not a JSON-RPC request' } });
+      }
+      if (message.id === undefined) return reply(response, 202);
+
+      const result = await answer(tools, message);
+      reply(response, 200, result
+        ? { jsonrpc: '2.0', id: message.id, result }
+        : { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `no method ${message.method}` } });
+    } catch (error) {
+      console.error('[server]', error);
+      if (!response.headersSent) reply(response, 500, { error: 'internal error' });
+    }
+  });
+  server.listen(process.env.PORT || 3000, '0.0.0.0', () => console.log(`listening, ${tools.list.length} tools`));
+
+  // Let calls in progress finish saving before a deploy replaces this process.
+  process.on('SIGTERM', () => server.close(() => { projects.closeAll(); process.exit(0); }));
+}
+
+main().catch(error => { console.error(error); process.exit(1); });
