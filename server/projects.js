@@ -107,6 +107,13 @@ class Projects {
     return this.inTurn(name, async () => readHome((await this.load(name)).saved));
   }
 
+  /** The plan as saved, read from storage without starting an engine for it. */
+  async peek(name) {
+    const stored = await this.store.get(current(checkName(name)));
+    if (!stored) throw new Refusal(`There is no project \`${name}\`. \`projects\` lists them.`);
+    return readHome(stored.body);
+  }
+
   /** Draws the plan with sizes on it, from a copy in an engine of its own that is then dropped. */
   draw(name, tool, args, view) {
     checkName(name);
