@@ -1,0 +1,10 @@
+{
+  "name": "floorplans",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "bash scripts/newera.sh --version",
+    "start": "node server/index.js",
+    "test": "node --test server/server.test.js"
+  }
+}

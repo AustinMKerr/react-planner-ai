@@ -1,20 +1,24 @@
 # Floor plans and renders
 
-This repo holds building projects (`projects/*.newera`) and the tools to work on them. There is
-no app here and nothing is hosted. Plans are drawn through the `newera` MCP server; photos are
-rendered with Blender. Both download themselves on first use into `.cache/`.
+Plans are drawn through the `floorplans` MCP connector from any chat, and live in cloud storage.
+This repo is that connector's code, plus the photo script, which needs a Claude Code session.
 
 ## Working on a plan
 
-1. `file open` the project by absolute path (or `file new`). The server starts empty each session.
-2. Draw with `create`, `place`, `cabinet_run`, `edit_levels`. Look with `render_plan` and `render_3d`.
-3. Run `layout` with `level=all` and fix what it finds before showing anything.
-4. `file save` into `projects/`, then commit and push. **Unsaved work dies with the session.**
+Use the `floorplans` connector; its own instructions say how. Every edit is saved as it is made.
+Plans do not belong in git. If the connector is missing, ask the person to add it to their Claude
+connectors; do not draw into a local file instead, since other chats would not see it.
 
-If the `newera` tools are missing, check that `.mcp.json` was approved. `scripts/example_tower.py`
-shows how to drive the same server from Python.
+## How it fits together
 
-Do not call New Era's `feedback` tool: it sends text to the upstream authors.
+- `server/` is a Node MCP server on Render (`floorplans`, free plan, deploys from `master`). Each
+  open project gets its own New Era process. It keeps no MCP sessions: every call names its project.
+- `storage/worker.js` is a Cloudflare Worker (`floorplans-store`) in front of the private R2 bucket
+  `floorplans`. It is deployed by hand, not by a push: redeploy it when that file changes.
+  `current/` holds plans, `versions/` earlier copies, `share/` public links, deleted after 90 days.
+- `scripts/newera.sh` fetches the pinned engine. `npm test` runs all of it against a fake bucket.
+- Settings on Render: `MCP_KEY` (in the connector's address), `STORE_URL`, `STORE_TOKEN` (the Worker
+  has its SHA-256 as `TOKEN_SHA256`).
 
 ## Things that bite
 
@@ -29,9 +33,10 @@ Do not call New Era's `feedback` tool: it sends text to the upstream authors.
 
 ## Photos
 
-`export` the model to `out/<name>.glb`, then:
+Call `export` with a `.glb` path; it answers with a link. Then:
 
 ```bash
+mkdir -p out && curl -fsSL -o out/tower.glb '<link>'
 scripts/photo.sh out/tower.glb out/living.png --eye 930,640,2950 --look 250,1050,2890 \
   --finish a87e56=wood --finish dcd8d0=tile
 ```

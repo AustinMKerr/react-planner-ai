@@ -1,8 +1,8 @@
-"""Builds projects/example-tower.newera over MCP: a sample to copy from, and a smoke test.
+"""Builds out/example-tower.newera over MCP: a sample to copy from, and a smoke test.
 
     python3 scripts/example_tower.py [storeys]
 
-It talks to New Era through the command in .mcp.json, exactly as Claude does.
+It runs New Era on this machine; nothing goes to the shared projects.
 Every storey is the same plate (two flats around a core); the top one is furnished.
 """
 import json
@@ -18,8 +18,7 @@ WOOD, TILE, CONCRETE = "wood #a87e56", "tiles #dcd8d0 60x60", "concrete #9a9a94"
 
 class Newera:
     def __init__(self):
-        server = json.loads((ROOT / ".mcp.json").read_text())["mcpServers"]["newera"]
-        self.proc = subprocess.Popen([server["command"], *server["args"]], cwd=ROOT, text=True,
+        self.proc = subprocess.Popen(["bash", "scripts/newera.sh", "mcp", "--standalone"], cwd=ROOT, text=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.id = 0
         self.request("initialize", protocolVersion="2025-06-18", capabilities={},
@@ -156,7 +155,7 @@ def main():
     problems.pop("outside_rooms", None)  # balconies and their railings stand outside on purpose
     print("layout problems:", json.dumps(problems) if problems else "none")
     (ROOT / "out").mkdir(exist_ok=True)
-    print(app.call("file", action="save", path=str(ROOT / "projects/example-tower.newera")))
+    print(app.call("file", action="save", path=str(ROOT / "out/example-tower.newera")))
     print(app.call("export", path=str(ROOT / "out/example-tower.glb")))
     print(app.call("export", path=str(ROOT / "out/example-tower.pdf")))
     print(app.call("export", path=str(ROOT / "docs/plan.png"), w=1600, h=1000))

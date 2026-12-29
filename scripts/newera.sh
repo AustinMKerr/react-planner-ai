@@ -26,5 +26,4 @@ if [ ! -x "$DIR/newera/newera" ]; then
 fi
 
 export NEWERA_TELEMETRY=0   # upstream sends crash and usage reports by default
-cd "$ROOT"
 exec "$DIR/newera/newera" "$@"
