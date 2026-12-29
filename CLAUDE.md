@@ -13,6 +13,11 @@ connectors; do not draw into a local file instead, since other chats would not s
 
 - `server/` is a Node MCP server on Render (`floorplans`, free plan, deploys from `master`). Each
   open project gets its own New Era process. It keeps no MCP sessions: every call names its project.
+- `server/sizes.js` puts square feet and feet-inches on plan drawings. New Era only prints m2, so
+  `render_plan` and plan exports draw a throwaway copy with our labels in place of its own; the saved
+  plan is never changed. Sizes follow the room outline as drawn, so a plan whose rooms are drawn to
+  the middle of the walls gives sizes to the middle of the walls. Units come from room names
+  (`2A Bath`) or `edit_units`.
 - `storage/worker.js` is a Cloudflare Worker (`floorplans-store`) in front of the private R2 bucket
   `floorplans`. It is deployed by hand, not by a push: redeploy it when that file changes.
   `current/` holds plans, `versions/` earlier copies, `share/` public links, deleted after 90 days.
@@ -29,6 +34,7 @@ connectors; do not draw into a local file instead, since other chats would not s
 - There is no "duplicate storey". Repeat the same `create` and `place` calls on each one.
 - `create` snaps wall ends to walls nearby, which can slant a wall. Line them up or pass `exact`.
 - Catalog names are in Portuguese; `catalog q=` also finds English words. There is no elevator car.
+- Dimension lines drawn with `create dims` or `edit_annotations dims` still read in cm.
 - `layout` lists balconies as `outside_rooms`; that is expected.
 
 ## Photos

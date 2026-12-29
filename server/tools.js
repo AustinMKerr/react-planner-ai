@@ -3,6 +3,7 @@
 const fs = require('fs/promises');
 const path = require('path');
 const { Refusal } = require('./projects');
+const { listUnits, declaredUnits, UNITS } = require('./sizes');
 
 const INSTRUCTIONS = `Draws buildings: floor plans, several storeys, furniture, 3D views. Projects are kept in cloud storage and shared by every chat, so work can stop in one and go on in another.
 
@@ -15,6 +16,8 @@ Storeys: walls as tall as the storey (h=300), the next one at elev + 12 cm of sl
 After drawing, run \`layout\` with level=all and fix what it finds, then \`render_plan\`. Pictures come with a link: give it to the person, who may not see the picture otherwise. Links last 90 days. Keep \`render_3d\` near its default size; this server is small.
 
 Realistic photos are not made here: \`export\` a .glb and use scripts/photo.sh in a Claude Code session on the react-planner-ai repo.
+
+Plan drawings (\`render_plan\`, and \`export\` to pdf, svg, png or dxf) write each room's name, square feet and feet-inches on it, so keep sizes out of room names. A unit's total is written in its largest room. Rooms named \`2A Bedroom\`, \`2A Bath\` make up Unit 2A by themselves; for other names say which rooms make a unit with \`edit_units\`.
 
 These are concept drawings, not checked against the Florida Building Code. Structure, egress, fire separation and permits need a licensed professional.`;
 
@@ -55,8 +58,29 @@ const OWN = [
       required: ['action', 'project']
     },
     annotations: { title: 'Edit projects', readOnlyHint: false, destructiveHint: true, openWorldHint: false }
+  },
+  {
+    name: 'edit_units',
+    description: 'Say which rooms make up a unit (a flat, an office), so plan drawings show its total size. Only needed when the room names do not begin with the unit, as `2A Bath` does. Answers every unit on the plan with its square feet and overall size; without `units` it only answers. A total adds up its indoor rooms: balconies and outdoor rooms are left out, by room_use.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project name, from `projects`' },
+        units: {
+          type: 'object',
+          description: 'Unit name to its room ids, e.g. {"Unit 201": ["r4", "r5"]}; null removes one. Units not named stay as they are',
+          additionalProperties: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }] }
+        }
+      },
+      required: ['project']
+    },
+    annotations: { title: 'Units', readOnlyHint: false, destructiveHint: false, openWorldHint: false }
   }
 ];
+
+const SIZES = { type: 'boolean', description: 'Write square feet and feet-inches on units and rooms (default true). false: name and m2 only' };
+const PLAN_W = 1280, PLAN_H = 960;         // room for the sizes to be read
+const PLAN_FILES = new Set(['.pdf', '.svg', '.png', '.dxf']);
 
 const text = value => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] });
 
@@ -70,7 +94,13 @@ class Tools {
       // Replies are passed through with links added, so the engine's output schema no longer describes them.
       const { outputSchema, ...rest } = tool;
       const properties = { project: { type: 'string', description: 'Project name, from `projects`' }, ...tool.inputSchema.properties };
+      if (tool.name === 'render_plan') {
+        properties.sizes = SIZES;
+        properties.w = { ...properties.w, description: `Width px (default ${PLAN_W}, max 2048)` };
+        properties.h = { ...properties.h, description: `Height px (default ${PLAN_H}, max 2048)` };
+      }
       if (tool.name === 'export') {
+        properties.sizes = { ...SIZES, description: `For \`plan\`, not .glb: ${SIZES.description}` };
         properties.path = { type: 'string', description: `File name; its extension picks the format (${Object.keys(TYPES).join(' ')}). The reply is a download link` };
       }
       return { ...rest, inputSchema: { ...tool.inputSchema, properties, required: ['project', ...(tool.inputSchema.required || [])] } };
@@ -81,11 +111,14 @@ class Tools {
     try {
       if (name === 'projects') return text(args.action === 'versions' ? await this.projects.versions(args.project) : await this.projects.list());
       if (name === 'edit_projects') return text(await this.editProjects(args));
+      if (name === 'edit_units') return text(await this.editUnits(args));
       if (!this.writes.has(name)) throw new Refusal(`There is no tool \`${name}\`.`);
       const { project, ...rest } = args;
       if (name === 'export') return await this.export(project, rest);
 
-      const result = await this.projects.call(project, name, rest, this.writes.get(name));
+      const result = name === 'render_plan'
+        ? await this.renderPlan(project, rest)
+        : await this.projects.call(project, name, rest, this.writes.get(name));
       delete result.structuredContent;
       return result.isError ? result : await this.linkPictures(project, name, result);
     } catch (error) {
@@ -104,6 +137,48 @@ class Tools {
     }
   }
 
+  async editUnits({ project, units }) {
+    let home = await this.projects.home(project);
+    if (units) {
+      const known = new Set((home.rooms || []).map(r => r.id));
+      const all = declaredUnits(home);
+      for (const [unit, rooms] of Object.entries(units)) {
+        if (rooms === null) { delete all[unit]; continue; }
+        if (!Array.isArray(rooms) || !rooms.length) throw new Refusal(`\`${unit}\` needs a list of room ids, or null to remove it.`);
+        const missing = rooms.filter(id => !known.has(id));
+        if (missing.length) throw new Refusal(`There is no room ${missing.join(', ')}. \`home\` kinds=["rooms"] level=all lists them.`);
+        for (const other of Object.keys(all)) {
+          all[other] = all[other].filter(id => !rooms.includes(id));  // a room is in one unit
+          if (!all[other].length) delete all[other];
+        }
+        all[unit] = [...new Set(rooms)];
+      }
+      const value = Object.keys(all).length ? JSON.stringify(all) : null;
+      const result = await this.projects.call(project, 'edit_home', { properties: { [UNITS]: value } }, true);
+      if (result.isError) throw new Refusal(result.content.map(c => c.text || '').join(' '));
+      home = await this.projects.home(project);
+    }
+    return listUnits(home);
+  }
+
+  async renderPlan(project, { sizes = true, ...args }) {
+    args = { w: PLAN_W, h: PLAN_H, ...args };
+    if (!sizes) return this.projects.call(project, 'render_plan', args, false);
+    if (args.room) {                      // the copy drawn has no room names, so frame it by id
+      const wanted = String(args.room).toLowerCase();
+      const { rooms = [], selected_level: shown } = await this.projects.home(project);
+      const named = rooms.filter(r => (r.name || '').toLowerCase() === wanted);
+      const found = rooms.find(r => r.id === args.room) || named.find(r => r.level === shown) || named[0];
+      if (!found) throw new Refusal(`There is no room \`${args.room}\`.`);
+      args.room = found.id;
+    }
+    const { result, small } = await this.projects.draw(project, 'render_plan', args, args);
+    if (small.length && !result.isError && !args.room && !args.region) {
+      result.content.push({ type: 'text', text: `Sizes too small to read here: ${small.join(', ')}. Frame them with \`room\` or \`region\`, or export a pdf.` });
+    }
+    return result;
+  }
+
   async linkPictures(project, tool, result) {
     const links = [];
     for (const part of result.content) {
@@ -118,13 +193,20 @@ class Tools {
     return result;
   }
 
-  async export(project, args) {
+  async export(project, { sizes = true, ...args }) {
     const file = path.basename(String(args.path || ''));
-    const type = TYPES[path.extname(file).toLowerCase()];
+    const extension = path.extname(file).toLowerCase();
+    const type = TYPES[extension];
     if (!type) throw new Refusal(`path is a file name ending in ${Object.keys(TYPES).join(', ')}.`);
     const dir = await fs.mkdtemp(path.join(require('os').tmpdir(), 'export-'));
     try {
-      const result = await this.projects.call(project, 'export', { ...args, path: path.join(dir, file) }, false);
+      const call = { ...args, path: path.join(dir, file) };
+      const labelled = sizes && PLAN_FILES.has(extension) && (args.what || 'plan') === 'plan';
+      // Text is sized as on a 1600 px picture, which the other formats' sheets are close to.
+      const view = extension === '.png' ? { w: args.w || 1600, h: args.h || 1200 } : { w: 1600, h: 1131, scale: args.scale };
+      const result = labelled
+        ? (await this.projects.draw(project, 'export', call, view)).result
+        : await this.projects.call(project, 'export', call, false);
       if (result.isError) return result;
       return text(`ok ${await this.store.share(file, await fs.readFile(path.join(dir, file)), type)}`);
     } finally {

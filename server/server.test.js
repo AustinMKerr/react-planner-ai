@@ -148,6 +148,46 @@ test('pictures and exports come with a working link', async () => {
   assert((await call('export', { project: 'keep', path: 'x.sh' })).error);
 });
 
+test('drawings give sizes in feet, and the plan itself stays as it was', async () => {
+  const flat = x => ({
+    // Rooms of 12 x 15 ft and 10 x 15 ft.
+    rooms: [{ name: 'A Bedroom', pts: [[x, 0], [x + 365.76, 0], [x + 365.76, 457.2], [x, 457.2]] },
+      { name: 'A Bath', pts: [[x + 365.76, 0], [x + 670.56, 0], [x + 670.56, 457.2], [x + 365.76, 457.2]] }]
+  });
+  await call('edit_projects', { action: 'new', project: 'sized' });
+  await call('create', { project: 'sized', ...flat(0) });
+  await call('create', { project: 'sized', rooms: [{ name: 'Shop', pts: [[0, 1000], [600, 1000], [600, 1300], [300, 1300], [300, 1600], [0, 1600]] }, { name: 'Terrace', room_use: 'outdoor', pts: [[600, 1000], [900, 1000], [900, 1300], [600, 1300]] }] });
+  const plan = async () => JSON.parse((await call('home', { project: 'sized' })).text);
+  const before = await plan();
+  const svg = async args => (await fetch((await call('export', { project: 'sized', path: 'p.svg', ...args })).text.match(/http\S+/)[0])).text();
+
+  let drawn = await svg();
+  const words = drawn.replace(/&quot;|&#34;/g, '"').replace(/&apos;|&#39;/g, "'");
+  for (const expected of ['A Bedroom', '180 sq ft', `12'-0" x 15'-0"`, '150 sq ft', 'Unit A', '330 sq ft', `22'-0" x 15'-0"`, `19'-8" x 19'-8" max`]) {
+    assert(words.includes(expected), expected);
+  }
+  assert(!drawn.includes('m²'));
+  assert((await svg({ sizes: false })).includes('m²'));
+
+  // Units whose rooms are not named after them.
+  const id = Object.fromEntries(before.rooms.map(r => [r.name, r.id]));
+  const units = async args => JSON.parse((await call('edit_units', { project: 'sized', ...args })).text);
+  const shop = (await units({ units: { 'Suite 1': [id.Shop, id.Terrace] } })).find(u => u.unit === 'Suite 1');
+  assert.strictEqual(shop.area, '291 sq ft');           // the terrace is not counted
+  drawn = await svg();
+  assert(drawn.includes('Suite 1') && drawn.includes('Unit A'));
+  assert((await call('edit_units', { project: 'sized', units: { X: ['r999'] } })).error);
+  assert.deepStrictEqual((await units({ units: { 'Suite 1': null } })).map(u => u.unit), ['Unit A']);
+
+  assert.deepStrictEqual((await plan()).rooms, before.rooms);
+  assert.strictEqual((await plan()).labels, undefined);
+  for (const args of [{}, { room: 'a bath' }, { room: id.Shop }, { sizes: false }]) {
+    assert((await call('render_plan', { project: 'sized', ...args })).content.some(c => c.type === 'image'), JSON.stringify(args));
+  }
+  assert((await call('render_plan', { project: 'sized', room: 'nowhere' })).error);
+  for (const file of ['p.pdf', 'p.png', 'p.dxf', 'p.glb']) assert(!(await call('export', { project: 'sized', path: file })).error, file);
+});
+
 test('bad names are refused', async () => {
   for (const project of ['../x', 'A', '', undefined]) assert((await call('home', { project })).error);
 });
