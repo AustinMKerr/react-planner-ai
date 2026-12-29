@@ -1,6 +1,3 @@
-.idea
-npm-debug.log
-node_modules
-dist/*
-!dist/index.html
-.vscode
+.cache/
+out/
+__pycache__/

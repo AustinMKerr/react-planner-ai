@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "newera": {
+      "type": "stdio",
+      "command": "bash",
+      "args": ["scripts/newera.sh", "mcp", "--standalone"]
+    }
+  }
+}
