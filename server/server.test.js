@@ -188,6 +188,31 @@ test('drawings give sizes in feet, and the plan itself stays as it was', async (
   for (const file of ['p.pdf', 'p.png', 'p.dxf', 'p.glb']) assert(!(await call('export', { project: 'sized', path: file })).error, file);
 });
 
+test('a viewer page counts homes and storeys, and can run only in a sandbox', async () => {
+  const flat = (x, name) => ({ name, pts: [[x, 0], [x + 600, 0], [x + 600, 500], [x, 500]] });
+  await call('edit_projects', { action: 'new', project: 'view-a', title: 'View <b>' });
+  await call('create', { project: 'view-a', rooms: [flat(0, 'Shop A (street door) ~320 sf'), flat(700, 'Meters (door to drive)')] });
+  await call('edit_levels', { project: 'view-a', action: 'add', name: 'Floors 2-4 (same plan)', h: 300, elev: 312 });
+  await call('create', { project: 'view-a', rooms: [flat(0, 'F1 - 2 bed corner'), flat(700, '2A Bedroom'), flat(1300, '2A Bath'), flat(2000, 'Hall </script>')] });
+  await call('edit_projects', { action: 'copy', project: 'view-a', to: 'view-b' });
+  await call('create', { project: 'view-b', rooms: [flat(3000, 'Bedroom')] });
+
+  const made = await call('share_viewer', { project: 'view-a', compare: ['view-b'], notes: ['$& </script>'] });
+  assert(made.text.includes('view-a: 4 floors, 6 homes\n'), made.text);
+  assert(made.text.includes('view-b: 4 floors, 6 homes; 3 rooms belong to no home'), made.text);
+  const response = await fetch(made.text.match(/http\S+/)[0]);
+  assert.strictEqual(response.headers.get('content-security-policy'), 'sandbox allow-scripts');
+  const html = await response.text();
+  const data = JSON.parse(html.match(/const DATA = (.*);\n/)[1]);
+  assert.deepStrictEqual(data.options.map(o => o.label), ['a', 'b']);
+  assert.deepStrictEqual(data.notes, ['$& </script>']);
+  assert.strictEqual(html.match(/<\/script>/g).length, 3);
+  const [ground, upper] = data.options[0].floors;
+  assert.deepStrictEqual(ground.spaces.map(s => [s.name, s.kind, s.planned]), [['Shop A', 'shop', 320], ['Meters', 'other', null]]);
+  assert.deepStrictEqual(upper.spaces.map(s => [s.name, s.kind, s.beds]).sort(), [['F1', 'home', 2], ['Hall </script>', 'hall', undefined], ['Unit 2A', 'home', 1]]);
+  assert((await call('share_viewer', { project: 'view-a', compare: ['nowhere'] })).error);
+});
+
 test('bad names are refused', async () => {
   for (const project of ['../x', 'A', '', undefined]) assert((await call('home', { project })).error);
 });

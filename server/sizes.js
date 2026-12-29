@@ -285,4 +285,4 @@ function listUnits(home) {
   return unitHeadings(home).map(({ unit, level, area: a, size, rooms }) => ({ unit, ...(level && { storey: storeys.get(level) || level }), area: a, size, rooms }));
 }
 
-module.exports = { withSizes, readHome, listUnits, declaredUnits, UNITS };
+module.exports = { withSizes, readHome, listUnits, declaredUnits, unitsOf, area, dimensions, OUTDOOR, UNITS };

@@ -18,6 +18,9 @@ connectors; do not draw into a local file instead, since other chats would not s
   plan is never changed. Sizes follow the room outline as drawn, so a plan whose rooms are drawn to
   the middle of the walls gives sizes to the middle of the walls. Units come from room names
   (`2A Bath`) or `edit_units`.
+- `server/viewer.js` and `viewer.html` make the `share_viewer` page from the saved plan, without an
+  engine. What a room is (home, shop, stairs) and its bedrooms come from its name; the rules are `KINDS`.
+  The page is a snapshot, so a change to `viewer.html` only reaches links made after it.
 - `storage/worker.js` is a Cloudflare Worker (`floorplans-store`) in front of the private R2 bucket
   `floorplans`. It is deployed by hand, not by a push: redeploy it when that file changes.
   `current/` holds plans, `versions/` earlier copies, `share/` public links, deleted after 90 days.

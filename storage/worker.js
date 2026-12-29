@@ -22,10 +22,12 @@ export default {
     if (path.startsWith('/share/') && request.method === 'GET') {
       const object = await env.BUCKET.get(path.slice(1));
       if (!object) return new Response('This link has expired or never existed.', { status: 404 });
+      const type = object.httpMetadata?.contentType || 'application/octet-stream';
       return new Response(object.body, {
         headers: {
-          'content-type': object.httpMetadata?.contentType || 'application/octet-stream',
-          'content-security-policy': 'sandbox',
+          'content-type': type,
+          // Viewer pages need their script; the sandbox still keeps them apart from this address.
+          'content-security-policy': type.startsWith('text/html') ? 'sandbox allow-scripts' : 'sandbox',
           'x-content-type-options': 'nosniff',
           'x-robots-tag': 'noindex'
         }

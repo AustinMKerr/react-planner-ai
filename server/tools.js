@@ -4,6 +4,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const { Refusal } = require('./projects');
 const { listUnits, declaredUnits, UNITS } = require('./sizes');
+const { viewerPage, building } = require('./viewer');
 
 const INSTRUCTIONS = `Draws buildings: floor plans, several storeys, furniture, 3D views. Projects are kept in cloud storage and shared by every chat, so work can stop in one and go on in another.
 
@@ -18,6 +19,8 @@ After drawing, run \`layout\` with level=all and fix what it finds, then \`rende
 Realistic photos are not made here: \`export\` a .glb and use scripts/photo.sh in a Claude Code session on the react-planner-ai repo.
 
 Plan drawings (\`render_plan\`, and \`export\` to pdf, svg, png or dxf) write each room's name, square feet and feet-inches on it, so keep sizes out of room names. A unit's total is written in its largest room. Rooms named \`2A Bedroom\`, \`2A Bath\` make up Unit 2A by themselves; for other names say which rooms make a unit with \`edit_units\`.
+
+To show a building to somebody, \`share_viewer\` makes a page they can open on a phone: spin it in 3D, step through the floors, tap a home for its rooms, switch between versions. Homes are counted from room names (\`F1 - 2 bed\`, \`2A Bath\`) and \`edit_units\`; a level named \`Floors 2-4 (same plan)\` stands for three storeys.
 
 These are concept drawings, not checked against the Florida Building Code. Structure, egress, fire separation and permits need a licensed professional.`;
 
@@ -75,6 +78,21 @@ const OWN = [
       required: ['project']
     },
     annotations: { title: 'Units', readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'share_viewer',
+    description: 'Make an interactive page of a building and answer its link: a 3D block model to spin and spread apart, the plan of each floor, homes coloured by bedrooms, and planned against drawn square feet. Use it when the person wants to see, show or compare whole buildings. The page keeps the plan as it is now: call again after changes for a new link. Anyone with the link can open it, for 90 days.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project name, from `projects`' },
+        compare: { type: 'array', items: { type: 'string' }, maxItems: 7, description: 'Other projects to switch between on the same page, such as earlier or alternative versions' },
+        title: { type: 'string', description: 'Heading of the page. Default: the title of the plan' },
+        notes: { type: 'array', items: { type: 'string' }, maxItems: 40, description: 'Lines to list under the plans, such as setbacks, assumptions and open questions. Plain text' }
+      },
+      required: ['project']
+    },
+    annotations: { title: 'Share viewer', readOnlyHint: false, destructiveHint: false, openWorldHint: false }
   }
 ];
 
@@ -112,6 +130,7 @@ class Tools {
       if (name === 'projects') return text(args.action === 'versions' ? await this.projects.versions(args.project) : await this.projects.list());
       if (name === 'edit_projects') return text(await this.editProjects(args));
       if (name === 'edit_units') return text(await this.editUnits(args));
+      if (name === 'share_viewer') return text(await this.shareViewer(args));
       if (!this.writes.has(name)) throw new Refusal(`There is no tool \`${name}\`.`);
       const { project, ...rest } = args;
       if (name === 'export') return await this.export(project, rest);
@@ -159,6 +178,25 @@ class Tools {
       home = await this.projects.home(project);
     }
     return listUnits(home);
+  }
+
+  async shareViewer({ project, compare = [], title, notes = [] }) {
+    const lines = value => Array.isArray(value) && value.every(v => typeof v === 'string');
+    if (!lines(compare) || compare.length > 7) throw new Refusal('`compare` is a list of up to 7 project names.');
+    if (!lines(notes)) throw new Refusal('`notes` is a list of lines of text.');
+    const names = [...new Set([project, ...compare])];
+    const options = await Promise.all(names.map(async name => ({ project: name, home: await this.projects.peek(name) })));
+    const page = viewerPage(options, { title: title && String(title), notes });
+    const link = await this.store.share(`${project}.html`, Buffer.from(page), 'text/html; charset=utf-8');
+
+    const says = options.map(({ project: name, home }) => {
+      const { floors } = building(home);
+      const count = test => floors.reduce((sum, f) => sum + f.times * f.spaces.filter(test).length, 0);
+      const loose = count(s => s.kind === 'room');
+      return `${name}: ${floors.reduce((sum, f) => sum + f.times, 0)} floors, ${count(s => s.kind === 'home')} homes`
+        + (loose ? `; ${loose} rooms belong to no home and are not counted (edit_units groups them)` : '');
+    });
+    return `Link for the person: ${link}\n${says.join('\n')}`;
   }
 
   async renderPlan(project, { sizes = true, ...args }) {

@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{title}}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1517);--ink:light-dark(#14191c,#e9eef0);--mute:light-dark(#56616a,#9fadb5);--line:light-dark(#dde3e7,#26323a);--sea:light-dark(#0e6e8c,#0b4c61);--acc:#ff6b4a;--card:light-dark(#f5f8f9,#162024)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:Archivo,Inter,sans-serif;line-height:1.1;margin:0;overflow-wrap:anywhere}
+h1{font-size:clamp(26px,5vw,42px)}h2{font-size:22px;margin-bottom:6px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+header{background:var(--sea);color:#fff;padding:20px 0 16px}
+header p{margin:6px 0 0;color:#d6ecf3;font-size:15px}
+.stats{display:flex;flex-wrap:wrap;gap:8px 22px;margin-top:12px}
+.stats div{font-size:13px;color:#cfe6ee}.stats b{display:block;font:700 24px/1.1 Archivo,sans-serif;color:#fff}
+.view{background:var(--sea);padding-bottom:12px}
+#v{position:relative;height:58vh;min-height:340px;max-height:660px;border-radius:14px;overflow:hidden;background:linear-gradient(#bfe3f0,#eef7fa)}
+#v canvas{display:block;width:100%;height:100%;touch-action:none}
+#msg{position:absolute;inset:0;display:grid;place-items:center;color:#123;font-size:15px;padding:20px;text-align:center}
+#reset{position:absolute;right:10px;top:10px;min-height:44px;padding:0 14px;border-radius:22px;border:0;background:rgba(255,255,255,.92);color:#123;font:600 14px Inter,sans-serif}
+#info{position:absolute;left:10px;right:10px;bottom:10px;background:rgba(255,255,255,.93);color:#14191c;border-radius:10px;padding:8px 12px;font-size:14px}
+.ctl{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-top:12px;color:#fff;font-size:14px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;width:100%}
+.chips:empty{display:none}
+.chips button{min-height:44px;padding:0 15px;border-radius:22px;border:1.5px solid rgba(255,255,255,.55);background:transparent;color:#fff;font:600 14px Inter,sans-serif}
+.chips button[aria-pressed=true]{background:#fff;color:#0b4c61;border-color:#fff}
+[hidden]{display:none!important}
+label.ck{display:flex;align-items:center;gap:8px;min-height:44px}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
+input[type=range]{width:140px;accent-color:var(--acc)}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+main{padding:18px 0 30px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:22px}
+@media(min-width:900px){.grid{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}}
+.plan{background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px}
+.plan svg{width:100%;height:auto;max-height:84vh;display:block}
+[data-s]{cursor:pointer}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:600}
+.n{text-align:right;white-space:nowrap}
+td button{all:unset;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+td button:focus-visible{outline:3px solid var(--acc)}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:7px;vertical-align:-1px;border:1px solid rgba(0,0,0,.2)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;margin:0 0 12px}
+.box{background:var(--card);border-radius:12px;padding:14px 16px;margin-top:18px;overflow-x:auto}
+.box ul{margin:6px 0 0;padding-left:18px}.box li{margin:5px 0;overflow-wrap:anywhere}
+.small{font-size:13px;color:var(--mute)}
+#dlg{border:0;border-radius:14px;padding:16px;max-width:980px;width:calc(100% - 24px);background:var(--bg);color:var(--ink)}
+#dlg::backdrop{background:rgba(10,20,25,.55)}
+#dlg .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px}
+#dlg p{margin:4px 0 0}
+#dlgx{min-height:44px;border-radius:22px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:600 15px Inter,sans-serif;padding:0 14px}
+#dlg .plan svg{max-height:60vh}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>{{title}}</h1><p id="sub"></p><div class="stats" id="stats"></div></div></header>
+<section class="view"><div class="wrap">
+<div id="v"><div id="msg">Loading the 3D model…</div><button id="reset" type="button">Reset view</button><div id="info" aria-live="polite"></div></div>
+<div class="ctl">
+<div class="chips" id="options" role="group" aria-label="Version"></div>
+<div class="chips" id="floors" role="group" aria-label="Floor"></div>
+<label class="ck"><input type="checkbox" id="labels" checked> Labels</label>
+<label class="ck" id="spreads">Spread floors <input type="range" id="spread" min="0" max="600" step="20" value="0"></label>
+</div>
+</div></section>
+<main><div class="wrap grid">
+<section><h2 id="ptitle"></h2><div class="plan" id="plan"></div><p class="small">Tap a home or room, here, in the 3D view or in the list, to see it up close.</p></section>
+<section>
+<div class="legend" id="legend"></div>
+<table><thead id="head"></thead><tbody id="rows"></tbody></table>
+<div class="box" id="compare" hidden></div>
+<div class="box" id="notes" hidden></div>
+<p class="small">Concept drawing, not for permit or construction. Sizes are measured on the room outlines as drawn. Blocks show the space of each room, not its walls. <span id="made"></span></p>
+</section>
+</div></main>
+<dialog id="dlg" aria-labelledby="dlgt"><div class="top"><div><h2 id="dlgt"></h2><p class="small" id="dlgs"></p></div><button id="dlgx" type="button">Close</button></div><div class="plan" id="dlgp"></div><table><thead><tr><th>Room</th><th class="n">Size</th><th class="n">Sq ft</th></tr></thead><tbody id="dlgr"></tbody></table></dialog>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" integrity="sha384-CI3ELBVUz9XQO+97x6nwMDPosPR5XvsxW2ua7N1Xeygeh1IxtgqtCkGfQY9WWdHu" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js" integrity="sha384-wagZhIFgY4hD+7awjQjR4e2E294y6J2HSnd8eTNc15ZubTeQeVRZwhQJ+W6hnBsf" crossorigin="anonymous"></script>
+<script>
+{
+const DATA = "{{data}}";
+const KIND = {
+  home: ['Home', '#f3d58a'], shop: ['Shop', '#cdb4ee'], office: ['Office', '#9bb0c6'], room: ['Room', '#f3dfb0'],
+  core: ['Stairs / elevator', '#aab2bb'], hall: ['Hall / lobby', '#e1e5e9'], other: ['Service', '#d9d6cf'],
+  parking: ['Parking', '#8b9197'], drive: ['Drive', '#6f767d'], outdoor: ['Outdoor', '#b5d6a7'], court: ['Court', '#d99a5b'], pool: ['Pool', '#4fb3e8']
+};
+const BEDS = { 0: '#c9e4c5', 1: '#8cc8f5', 2: '#79d3b0', 3: '#f5c95c', 4: '#ff9a73' };
+const ORDER = Object.keys(KIND);
+const S = { option: 0, floor: 'all', spread: 0, labels: true };
+const $ = id => document.getElementById(id);
+const esc = v => String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const num = v => v.toLocaleString('en-US');
+const color = s => (s.kind === 'home' && s.beds != null && BEDS[Math.min(s.beds, 4)]) || KIND[s.kind][1];
+const typeOf = s => (s.kind !== 'home' ? KIND[s.kind][0] : s.beds == null ? 'Home' : s.beds === 0 ? 'Studio' : `${s.beds}-bed home`);
+const cut = (t, n) => (t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t);
+const box = pts => { const x = pts.map(p => p[0]), y = pts.map(p => p[1]); return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]; };
+const cur = () => DATA.options[S.option];
+const chosen = () => (S.floor === 'all' ? cur().floors : [cur().floors[S.floor]]);
+const floorName = f => f.name.replace(/\s*\(same plan\)/i, '');
+
+function totals(o) {
+  const t = { floors: 0, homes: 0, home: 0, shop: 0, office: 0 };
+  for (const f of o.floors) {
+    t.floors += f.times;
+    for (const s of f.spaces) { if (s.kind === 'home') t.homes += f.times; if (s.kind in t) t[s.kind] += s.sqft * f.times; }
+  }
+  return t;
+}
+
+// ---- 2D plan ----
+/** Where a label goes: across the widest free run of the room, midway down the part that is that wide. */
+function spot(pts) {
+  const [, y0, , y1] = box(pts), runs = [];
+  for (let i = 1; i < 20; i++) {
+    const y = y0 + (y1 - y0) * i / 20 + .01, xs = [];
+    pts.forEach(([ax, ay], k) => { const [bx, by] = pts[(k + 1) % pts.length]; if ((ay > y) !== (by > y)) xs.push(ax + (y - ay) / (by - ay) * (bx - ax)); });
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) runs.push({ w: xs[k + 1] - xs[k], x: (xs[k] + xs[k + 1]) / 2, y });
+  }
+  const most = Math.max(...runs.map(r => r.w)), wide = runs.filter(r => r.w > most * .95);
+  return wide[wide.length >> 1] || { w: 0, x: pts[0][0], y: pts[0][1] };
+}
+function text(x, y, lines, size, extra = '') {
+  return lines.map((t, i) => `<text x="${x}" y="${y + (i - (lines.length - 1) / 2) * size * 1.2 + size * .35}" font-size="${size}" text-anchor="middle" ${i ? '' : 'font-weight="600"'} ${extra}>${esc(t)}</text>`).join('');
+}
+function drawing(floor, only) {
+  const all = only ? only.rooms.flatMap(r => r.pts)
+    : [...floor.spaces.flatMap(s => s.rooms.flatMap(r => r.pts)), ...floor.walls.flatMap(w => [[w[0], w[1]], [w[2], w[3]]]), ...floor.lines.flatMap(l => l.pts), ...(S.labels ? floor.labels.map(l => l.at) : [])];
+  if (!all.length) return '';
+  let [x0, y0, x1, y1] = box(all);
+  const pad = only ? 60 : 90;
+  x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+  const big = Math.max(x1 - x0, y1 - y0) / (only ? 34 : 52);
+  const poly = (pts, attrs) => `<polygon points="${pts.map(p => p.join()).join(' ')}" ${attrs}/>`;
+  let o = `<svg viewBox="${x0} ${y0} ${x1 - x0} ${y1 - y0}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Plan of ${esc(only ? only.name : floor.name)}" font-family="Inter,sans-serif" fill="#14191c">`;
+  floor.spaces.forEach((s, i) => {
+    o += `<g data-s="${i}" ${only && s !== only ? 'opacity=".25"' : ''}>${s.rooms.map(r => poly(r.pts, `fill="${r.kind === 'home' ? color(s) : KIND[r.kind][1]}" stroke="#2b3238" stroke-width="3"`)).join('')}</g>`;
+  });
+  o += floor.solids.filter(p => p.z < 200).map(p => poly(p.pts, 'fill="none" stroke="#8b939a" stroke-width="3"')).join('');
+  o += floor.pieces.map(p => poly(p, 'fill="#fff" fill-opacity=".75" stroke="#6b737a" stroke-width="2" pointer-events="none"')).join('');
+  o += floor.lines.map(l => `<${l.closed ? 'polygon' : 'polyline'} points="${l.pts.map(p => p.join()).join(' ')}" fill="none" stroke="rgb(${l.color.join()})" stroke-width="${Math.max(3, l.t)}" ${l.dash ? 'stroke-dasharray="24 16"' : ''} pointer-events="none"/>`).join('');
+  o += floor.walls.map(([a, b, c, d, t]) => `<line x1="${a}" y1="${b}" x2="${c}" y2="${d}" stroke="#2b3238" stroke-width="${t}" stroke-linecap="square" pointer-events="none"/>`).join('');
+  o += floor.openings.map(p => {
+    const w = p.w / 2, d = Math.max(p.d, 16) / 2 + 1, swing = p.kind === 'door' && !p.slides;
+    return `<g transform="translate(${p.at.join()}) rotate(${p.angle})" pointer-events="none"><rect x="${-w}" y="${-d}" width="${p.w}" height="${2 * d}" fill="${p.kind === 'window' ? '#8fd0f0' : '#fff'}" stroke="#6b737a" stroke-width="2"/>${swing ? `<path d="M${-w} 0V${p.w}A${p.w} ${p.w} 0 0 0 ${w} 0" fill="none" stroke="#6b737a" stroke-width="2"/>` : ''}</g>`;
+  }).join('');
+  const tag = (pts, lines) => {
+    const at = spot(pts), [, a, , b] = box(pts);
+    const size = Math.min(big, (at.w * .92) / (Math.max(...lines.map(l => l.length)) * .6), (b - a) / (lines.length * 1.3));
+    if (size > big * .38) o += text(at.x, at.y, lines, size, 'pointer-events="none" stroke="#fff" stroke-opacity=".7" stroke-width="' + size / 7 + '" paint-order="stroke"');
+  };
+  if (only) only.rooms.forEach(r => tag(r.pts, [r.name, r.size, `${num(r.sqft)} sq ft`]));
+  else floor.spaces.forEach(s => {
+    const host = s.rooms.filter(r => r.kind === s.kind).sort((a, b) => b.sqft - a.sqft)[0] || s.rooms[0];
+    tag(host.pts, s.kind === 'home' && s.beds != null ? [s.name, typeOf(s), `${num(s.sqft)} sq ft`] : [s.name, `${num(s.sqft)} sq ft`]);
+  });
+  if (S.labels && !only) o += floor.labels.map(l => { const lines = l.text.split('\n'); return `<g transform="rotate(${l.angle} ${l.at.join(' ')})">${text(l.at[0], l.at[1] - l.size / 2, lines, l.size, 'fill="#8f2417" pointer-events="none"')}</g>`; }).join('');
+  return o + '</svg>';
+}
+
+// ---- Lists ----
+function panel() {
+  const o = cur(), t = totals(o), floors = chosen();
+  $('sub').textContent = o.name && o.name !== DATA.title ? o.name : '';
+  $('sub').hidden = !$('sub').textContent;
+  $('stats').innerHTML = [[t.floors, t.floors === 1 ? 'floor' : 'floors'], [t.homes, t.homes === 1 ? 'home' : 'homes'], [t.home, 'sq ft of homes'], [t.shop, 'sq ft of shops'], [t.office, 'sq ft of offices']]
+    .filter(([v]) => v).map(([v, n]) => `<div><b>${num(v)}</b>${n}</div>`).join('');
+  $('options').innerHTML = DATA.options.length > 1 ? DATA.options.map((p, i) => `<button type="button" data-k="${i}" aria-pressed="${i === S.option}">${esc(p.label)}</button>`).join('') : '';
+  $('floors').innerHTML = o.floors.length > 1 ? ['all', ...o.floors.keys()].map(k => `<button type="button" data-k="${k}" aria-pressed="${k === S.floor}">${k === 'all' ? 'Whole building' : esc(floorName(o.floors[k]))}</button>`).join('') : '';
+  $('spreads').hidden = t.floors < 2;
+  const plan = floors[0];
+  $('ptitle').textContent = floorName(plan);
+  $('plan').innerHTML = drawing(plan);
+  $('plan').dataset.f = o.floors.indexOf(plan);
+  const said = floors.some(f => f.spaces.some(s => s.planned));
+  $('head').innerHTML = `<tr><th>Space</th>${said ? '<th class="n">Planned</th>' : ''}<th class="n">Drawn sq ft</th></tr>`;
+  $('rows').innerHTML = floors.map(f => {
+    const list = f.spaces.map((s, i) => [s, i]).sort(([a], [b]) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
+    const own = f.spaces.filter(s => s.kind === 'home');
+    return (floors.length > 1 ? `<tr><th colspan="${said ? 3 : 2}">${esc(floorName(f))}${f.times > 1 ? `, ${f.times} floors alike` : ''}</th></tr>` : '')
+      + list.map(([s, i]) => `<tr><td><span class="sw" style="background:${color(s)}"></span><button type="button" data-f="${o.floors.indexOf(f)}" data-s="${i}">${esc(s.name)}</button>${s.kind === 'home' ? ` · ${typeOf(s)}` : ''}</td>${said ? `<td class="n">${s.planned ? num(s.planned) : ''}</td>` : ''}<td class="n">${num(s.sqft)}</td></tr>`).join('')
+      + (own.length ? `<tr><td><b>${own.length} ${own.length === 1 ? 'home' : 'homes'}${f.times > 1 ? ' on each floor' : ''}</b></td>${said ? '<td></td>' : ''}<td class="n"><b>${num(own.reduce((a, s) => a + s.sqft, 0))}</b></td></tr>` : '');
+  }).join('');
+  $('legend').innerHTML = [...new Map(floors.flatMap(f => f.spaces).sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || a.beds - b.beds).map(s => [typeOf(s), color(s)]))]
+    .map(([n, c]) => `<span><span class="sw" style="background:${c}"></span>${n}</span>`).join('');
+  if (DATA.options.length > 1) {
+    $('compare').hidden = false;
+    $('compare').innerHTML = `<b>Versions side by side</b><table><thead><tr><th>Version</th><th class="n">Homes</th><th class="n">Homes sq ft</th><th class="n">Shops, offices sq ft</th></tr></thead><tbody>${DATA.options.map((p, i) => { const c = totals(p); return `<tr><td>${i === S.option ? `<b>${esc(p.label)}</b>` : esc(p.label)}</td><td class="n">${c.homes}</td><td class="n">${num(c.home)}</td><td class="n">${num(c.shop + c.office)}</td></tr>`; }).join('')}</tbody></table>`;
+  }
+}
+function openSpace(f, i) {
+  const floor = cur().floors[f], s = floor.spaces[i];
+  $('dlgt').textContent = s.name;
+  $('dlgs').textContent = [typeOf(s), floorName(floor), `${num(s.sqft)} sq ft`, s.size, s.planned && `planned ${num(s.planned)} sq ft`].filter(Boolean).join(' · ') + (s.rooms.length === 1 && s.rooms[0].full !== s.name ? `. ${s.rooms[0].full}` : '');
+  $('dlgp').innerHTML = drawing(floor, s);
+  $('dlgr').innerHTML = s.rooms.map(r => `<tr><td>${esc(r.name)}</td><td class="n">${esc(r.size)}</td><td class="n">${num(r.sqft)}</td></tr>`).join('');
+  $('dlg').showModal();
+}
+
+// ---- 3D ----
+const HINT = 'Drag to spin, pinch to zoom. Tap a block to see what it is.';
+let scene, cam, ren, ctl, storeys = [], home = [0, 0, 0, 1000];
+function block(pts, h, y, c, group, opacity = 1) {
+  const shape = new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z)));
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false });
+  geo.rotateX(-Math.PI / 2);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: c, transparent: true, opacity }));
+  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: 0x2b3238, transparent: true, opacity: .55 }));
+  mesh.position.y = edge.position.y = y;
+  group.add(mesh, edge);
+  return mesh;
+}
+function sprite(words, x, y, z, size, c, group, site) {
+  const canvas = document.createElement('canvas'), g = canvas.getContext('2d'), f = 44, font = `600 ${f}px Inter,sans-serif`;
+  g.font = font;
+  canvas.width = Math.ceil(g.measureText(words).width) + 28; canvas.height = f + 24;
+  g.fillStyle = 'rgba(255,255,255,.9)'; g.fillRect(0, 0, canvas.width, canvas.height);
+  g.font = font; g.fillStyle = c; g.textBaseline = 'middle'; g.fillText(words, 14, canvas.height / 2 + 2);
+  const map = new THREE.CanvasTexture(canvas); map.minFilter = THREE.LinearFilter;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, transparent: true, depthTest: false }));
+  s.scale.set(size * canvas.width / canvas.height, size, 1); s.position.set(x, y, z); s.renderOrder = 2; s.userData.site = site;
+  group.add(s);
+}
+function build() {
+  storeys.forEach(s => [s.group, s.tags].forEach(g => { scene.remove(g); g.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); } }); }));
+  storeys = [];
+  const o = cur(), pts = o.floors.flatMap(f => f.spaces.flatMap(s => s.rooms.flatMap(r => r.pts)));
+  const [x0, y0, x1, y1] = pts.length ? box(pts) : [0, 0, 1000, 1000];
+  const top = Math.max(...o.floors.map(f => f.z + f.step * f.times));
+  const wide = Math.max(x1 - x0, y1 - y0, top);
+  home = [(x0 + x1) / 2, top * .35, (y0 + y1) / 2, wide];
+  let level = 0;
+  o.floors.forEach((f, i) => {
+    for (let n = 0; n < f.times; n++) {
+      const group = new THREE.Group(), tags = new THREE.Group();
+      f.spaces.forEach((s, k) => s.rooms.forEach(r => {
+        const flat = r.flat;
+        const mesh = block(r.pts, flat ? 12 : f.h - 6, flat && r.kind === 'pool' ? 4 : 0, r.kind === 'home' ? color(s) : KIND[r.kind][1], group);
+        mesh.userData = { f: i, s: k };
+      }));
+      f.solids.forEach(p => block(p.pts, Math.max(p.h, 1), p.z, 0xc8ccd0, group, .8));
+      f.lines.forEach(l => {
+        const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints((l.closed ? [...l.pts, l.pts[0]] : l.pts).map(([x, z]) => new THREE.Vector3(x, 14, z))), new THREE.LineBasicMaterial({ color: new THREE.Color(`rgb(${l.color.join()})`), transparent: true }));
+        group.add(line);
+      });
+      f.spaces.filter(s => s.kind !== 'core' && s.sqft > 90).forEach(s => {
+        const r = s.rooms.filter(q => q.kind === s.kind).sort((a, b) => b.sqft - a.sqft)[0] || s.rooms[0], at = spot(r.pts);
+        sprite(cut(s.name, 24), at.x, r.flat ? 60 : f.h + 40, at.y, wide / 45, '#14191c', tags);
+      });
+      if (n === 0) f.labels.map(l => ({ ...l, text: l.text.split(/\s+-\s+|\s*[(\n]/)[0] })).filter(l => l.size >= 30 && l.text.length <= 32).forEach(l => sprite(l.text, l.at[0], 30, l.at[1], wide / 40, '#a52a1a', tags, true));
+      group.traverse(q => { if (q.material) q.material.userData.o = q.material.opacity; });
+      scene.add(group, tags);
+      storeys.push({ group, tags, floor: i, base: f.z + n * f.step, at: level++, first: n === 0 });
+    }
+  });
+  arrange();
+}
+function arrange() {
+  if (!scene) return;
+  for (const s of storeys) {
+    const on = S.floor === 'all' || S.floor === s.floor;
+    s.group.position.y = s.tags.position.y = s.base + s.at * S.spread;
+    s.group.traverse(q => { if (q.material) { q.material.opacity = q.material.userData.o * (on ? 1 : .1); q.material.depthWrite = on; } });
+    s.on = on;
+    // Every name at once hides the building: whole-building view shows only the street's.
+    s.tags.visible = S.labels && s.first && (S.floor === 'all' ? s.at === 0 : on);
+    s.tags.children.forEach(t => { t.visible = S.floor !== 'all' || Boolean(t.userData.site); });
+  }
+}
+function look() {
+  const [x, y, z, r] = home, far = r * (cam.aspect < 1 ? 2.8 : 2);
+  cam.near = r / 100; cam.far = r * 30; cam.updateProjectionMatrix();
+  cam.position.set(x + far * .55, y + far * .5, z + far * .85);
+  ctl.minDistance = r / 5; ctl.maxDistance = r * 8;
+  ctl.target.set(x, y, z); ctl.update();
+}
+function start3d() {
+  const v = $('v');
+  if (!window.THREE || !THREE.OrbitControls) { $('msg').textContent = 'The 3D viewer could not load. The plans below still work.'; return; }
+  try { ren = new THREE.WebGLRenderer({ antialias: true, alpha: true }); } catch (e) { $('msg').textContent = '3D needs WebGL, which this browser has turned off. The plans below still work.'; return; }
+  $('msg').remove();
+  ren.setPixelRatio(Math.min(devicePixelRatio, 2)); v.prepend(ren.domElement);
+  scene = new THREE.Scene(); cam = new THREE.PerspectiveCamera(40, 1, 1, 10000);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8a9296, .76));
+  const sun = new THREE.DirectionalLight(0xffffff, .42); sun.position.set(-1200, 2000, 1500); scene.add(sun);
+  ctl = new THREE.OrbitControls(cam, ren.domElement); ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI * .49;
+  const size = () => { ren.setSize(v.clientWidth, v.clientHeight, false); cam.aspect = v.clientWidth / v.clientHeight; cam.updateProjectionMatrix(); };
+  size(); new ResizeObserver(size).observe(v);
+  build(); look();
+  let down;
+  const ray = new THREE.Raycaster();
+  ren.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+  ren.domElement.addEventListener('pointerup', e => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
+    const b = ren.domElement.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), cam);
+    const hit = ray.intersectObjects(storeys.filter(s => s.on).flatMap(s => s.group.children)).find(h => h.object.userData.s !== undefined);
+    if (!hit) { $('info').textContent = HINT; return; }
+    const { f, s } = hit.object.userData, space = cur().floors[f].spaces[s];
+    $('info').textContent = `${floorName(cur().floors[f])} · ${space.name} · ${typeOf(space)} · ${num(space.sqft)} sq ft`;
+    if (space.kind === 'home') openSpace(f, s);
+  });
+  (function loop() { requestAnimationFrame(loop); ctl.update(); ren.render(scene, cam); })();
+}
+
+// ---- Controls ----
+$('floors').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.floor = b.dataset.k === 'all' ? 'all' : +b.dataset.k; panel(); arrange(); });
+$('options').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  S.option = +b.dataset.k;
+  if (S.floor !== 'all' && !cur().floors[S.floor]) S.floor = 'all';
+  panel();
+  if (scene) build();
+});
+$('labels').addEventListener('change', e => { S.labels = e.target.checked; panel(); arrange(); });
+$('spread').addEventListener('input', e => { S.spread = +e.target.value; arrange(); });
+$('plan').addEventListener('click', e => { const g = e.target.closest('[data-s]'); if (g) openSpace(+$('plan').dataset.f, +g.dataset.s); });
+$('rows').addEventListener('click', e => { const b = e.target.closest('button'); if (b) openSpace(+b.dataset.f, +b.dataset.s); });
+$('dlgx').addEventListener('click', () => $('dlg').close());
+$('dlg').addEventListener('click', e => { if (e.target === $('dlg')) $('dlg').close(); });
+$('reset').addEventListener('click', () => scene && look());
+
+$('info').textContent = HINT;
+$('made').textContent = `Plan as of ${new Date(DATA.made).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}.`;
+if (DATA.notes.length) {
+  $('notes').hidden = false;
+  $('notes').innerHTML = `<b>Notes</b><ul>${DATA.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>`;
+}
+panel();
+start3d();
+}
+</script>
+</body>
+</html>
