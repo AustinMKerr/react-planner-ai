@@ -158,7 +158,8 @@ def main():
     print(app.call("file", action="save", path=str(ROOT / "out/example-tower.newera")))
     print(app.call("export", path=str(ROOT / "out/example-tower.glb")))
     print(app.call("export", path=str(ROOT / "out/example-tower.pdf")))
-    print(app.call("export", path=str(ROOT / "docs/plan.png"), w=1600, h=1000))
+    # docs/plan.png is this plan drawn by the connector, which adds the sizes.
+    print(app.call("export", path=str(ROOT / "out/example-tower.png"), w=1600, h=1000))
     app.close()
 
 

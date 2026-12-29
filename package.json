@@ -1,7 +1,7 @@
 {
   "name": "floorplans",
   "private": true,
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=22.2" },
   "scripts": {
     "build": "bash scripts/newera.sh --version",
     "start": "node server/index.js",

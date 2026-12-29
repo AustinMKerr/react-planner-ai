@@ -23,6 +23,9 @@ change the plans. Then ask in any chat:
 
 > Open bay-tower and make the living rooms bigger. Keep the current one as bay-tower-a.
 
+Plans show each room's and unit's square feet and dimensions. Name rooms after their unit (`2A Bath`),
+or tell Claude which rooms make up a unit, to get the unit's total.
+
 For realistic photos, open a Claude Code session on this repo and ask for them by project name.
 
 The free server sleeps after 15 minutes without use. The first request then takes about a minute.

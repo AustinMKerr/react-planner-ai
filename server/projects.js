@@ -5,8 +5,9 @@ const os = require('os');
 const path = require('path');
 const { Engine } = require('./engine');
 const { Conflict } = require('./store');
+const { withSizes, readHome } = require('./sizes');
 
-const MAX_OPEN = 4;                       // about 60-90 MB each; a free instance has 512
+const MAX_OPEN = 3;                       // about 60-90 MB each, plus one while drawing; a free instance has 512
 const IDLE_MS = 10 * 60 * 1000;
 const VERSION_EVERY_MS = 10 * 60 * 1000;
 
@@ -28,6 +29,7 @@ class Projects {
     this.store = store;
     this.open = new Map();                // name -> { engine, dir, version, saved, used }
     this.turns = new Map();
+    this.drawing = Promise.resolve();
     this.timer = setInterval(() => this.closeIdle(), 60 * 1000);
     this.timer.unref();
   }
@@ -96,6 +98,38 @@ class Projects {
       if (writes && !result.isError) await this.save(name, project);
       project.used = Date.now();
       return result;
+    });
+  }
+
+  /** The plan as saved, which is as it stands: every change is saved before its call ends. */
+  home(name) {
+    checkName(name);
+    return this.inTurn(name, async () => readHome((await this.load(name)).saved));
+  }
+
+  /** Draws the plan with sizes on it, from a copy in an engine of its own that is then dropped. */
+  draw(name, tool, args, view) {
+    checkName(name);
+    return this.inTurn(name, async () => {
+      const project = await this.load(name);
+      // One at a time, whatever the project: the server has memory for one more engine, not several.
+      const turn = this.drawing.then(async () => {
+        const { body, small } = withSizes(project.saved, view);
+        const file = path.join(project.dir, 'drawing.newera');
+        const engine = new Engine();
+        try {
+          await fs.writeFile(file, body);
+          await engine.start();
+          await engine.mustCall('file', { action: 'open', path: file });
+          return { result: await engine.call(tool, args), small };
+        } finally {
+          engine.stop();
+        }
+      });
+      this.drawing = turn.catch(() => {});
+      const drawn = await turn;
+      project.used = Date.now();
+      return drawn;
     });
   }
 
